@@ -5,7 +5,7 @@
 
 A fast image viewer, built with Rust and GPUI.
 
-<img width="1376" height="926" alt="screenshot2_transparent" src="https://github.com/user-attachments/assets/ea0da908-6125-49d7-a696-8f5bc254118c" />
+<img width="1376" height="926" alt="{9D20585B-FC8C-4D2F-A5A3-DDF77C90430D}" src="https://github.com/user-attachments/assets/57652456-b88e-4ee6-970b-727d88ba3e3f" />
 
 ## Install
 
@@ -27,7 +27,7 @@ Install with [Homebrew](https://brew.sh/):
 brew install --cask knst0/reveal/reveal
 ```
 
-The binaries are ad-hoc signed. If Gatekeeper blocks the app:
+Binaries are ad-hoc signed (not notarized with Apple). To bypass Gatekeeper's quarantine check:
 
 ```shell
 xattr -dr com.apple.quarantine /Applications/Reveal.app
