@@ -521,6 +521,20 @@ impl Render for RevealApp {
                 }
                 cx.notify();
             }))
+            .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _window, cx| {
+                if event.delta == 0.0 {
+                    return;
+                }
+                let point = this.to_image_area(event.position);
+                this.hover_pane(point);
+                let pane = this.pane_at(point);
+                let cursor = this.pane_local(pane, point);
+                let factor = (1.0 + event.delta).clamp(0.01, 100.0);
+                for target in this.targets(held_ctrl(&event.modifiers).then_some(pane)) {
+                    this.pane_mut(target).zoom_at(factor, cursor);
+                }
+                cx.notify();
+            }))
             .children(self.toolbar_visible().then(|| self.render_toolbar(p, window, cx)))
             .child(self.render_image_area(p, window, cx))
             .child(self.render_status_bar(p, cx))
