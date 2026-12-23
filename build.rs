@@ -43,17 +43,22 @@ fn emit_dependencies() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
     let manifest_dir = std::path::Path::new(&manifest_dir);
 
-    let manifest: toml::Value = std::fs::read_to_string(manifest_dir.join("Cargo.toml"))
+    let manifest: toml::Table = std::fs::read_to_string(manifest_dir.join("Cargo.toml"))
         .expect("read Cargo.toml")
         .parse()
         .expect("parse Cargo.toml");
-    let lock: toml::Value = std::fs::read_to_string(manifest_dir.join("Cargo.lock"))
+    let manifest = toml::Value::Table(manifest);
+    let lock: toml::Table = std::fs::read_to_string(manifest_dir.join("Cargo.lock"))
         .expect("read Cargo.lock")
         .parse()
         .expect("parse Cargo.lock");
+    let lock = toml::Value::Table(lock);
 
     let mut entries: Vec<Dep> = Vec::new();
     for (key, spec) in direct_dependencies(&manifest) {
+        if spec.get("path").is_some() {
+            continue;
+        }
         let crate_name =
             spec.get("package").and_then(toml::Value::as_str).unwrap_or(&key).to_owned();
         if entries.iter().any(|dep| dep.crate_name == crate_name) {
@@ -212,9 +217,10 @@ fn crate_metadata(crate_name: &str, version: &str) -> Metadata {
         println!("cargo:warning=no registry manifest for {crate_name} {version}");
         return fallback;
     };
-    let Ok(manifest) = manifest.parse::<toml::Value>() else {
+    let Ok(manifest) = manifest.parse::<toml::Table>() else {
         return fallback;
     };
+    let manifest = toml::Value::Table(manifest);
     let Some(package) = manifest.get("package") else {
         return fallback;
     };

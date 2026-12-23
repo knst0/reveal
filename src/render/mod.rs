@@ -11,9 +11,10 @@ pub use transform::{FitMode, ViewTransform};
 
 use std::sync::Arc;
 
-use fast_image_resize::{self as fr, images::Image as FrImage, images::ImageRef};
 use gpui::RenderImage;
 use image::{Delay, Frame, RgbaImage};
+use ukiyo::image::{Dtype, ImageView, Layout};
+use ukiyo::{Flip, ResizeAlg, ResizeFilter, ResizeOptions, Rotation, flip, resize, rotate};
 
 use crate::decode::{Decoded, DecodedImage, Orientation};
 
@@ -96,10 +97,10 @@ impl Resample {
         if antialias { Resample::Filtered } else { Resample::Nearest }
     }
 
-    fn algorithm(self) -> fr::ResizeAlg {
+    fn algorithm(self) -> ResizeAlg {
         match self {
-            Resample::Filtered => fr::ResizeAlg::Convolution(fr::FilterType::Lanczos3),
-            Resample::Nearest => fr::ResizeAlg::Nearest,
+            Resample::Filtered => ResizeAlg::Convolution(ResizeFilter::Lanczos3),
+            Resample::Nearest => ResizeAlg::Nearest,
         }
     }
 }
@@ -144,17 +145,30 @@ pub fn downscale_to_display_with(
     })
 }
 
+fn resize_view(
+    source: &ImageView<'_>,
+    width: u32,
+    height: u32,
+    algorithm: ResizeAlg,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let options = ResizeOptions { algorithm, is_alpha_used: true };
+    let resized = resize(source, width, height, options)?;
+    match resized.into_contiguous_bytes() {
+        Some(bytes) => Ok(bytes),
+        None => Err("resize did not produce contiguous u8 output".into()),
+    }
+}
+
 fn resize_rgba(
     image: &DecodedImage,
     width: u32,
     height: u32,
     resample: Resample,
 ) -> Result<DecodedImage, Box<dyn std::error::Error>> {
-    let source = ImageRef::new(image.width, image.height, &image.rgba, fr::PixelType::U8x4)?;
-    let mut destination = FrImage::new(width, height, fr::PixelType::U8x4);
-    let options = fr::ResizeOptions::new().resize_alg(resample.algorithm());
-    fr::Resizer::new().resize(&source, &mut destination, &options)?;
-    Ok(DecodedImage { width, height, rgba: destination.into_vec() })
+    let layout = Layout::new(image.width, image.height, 4, Dtype::U8)?;
+    let source = ImageView::from_bytes(&image.rgba, layout)?;
+    let rgba = resize_view(&source, width, height, resample.algorithm())?;
+    Ok(DecodedImage { width, height, rgba })
 }
 
 pub const MAX_MAGNIFY_FACTOR: u32 = 64;
@@ -203,32 +217,22 @@ pub fn magnify_nearest_crop(
         return image.clone();
     }
 
-    let src_w = image.width as usize;
-    let out_w = cw * f;
-    let out_h = ch * f;
-
-    let row_bytes = out_w * 4;
-    let mut out = vec![0u8; row_bytes * out_h];
-
-    for y in 0..ch {
-        let src_row = &image.rgba[((cy + y) * src_w + cx) * 4..][..cw * 4];
-        let (first, rest) = out[y * f * row_bytes..].split_at_mut(row_bytes);
-        for (x, px) in src_row.as_chunks::<4>().0.iter().enumerate() {
-            let block = &mut first[x * f * 4..(x * f + f) * 4];
-            block[..4].copy_from_slice(px);
-            let mut done = 4;
-            while done < block.len() {
-                let take = done.min(block.len() - done);
-                block.copy_within(0..take, done);
-                done += take;
-            }
-        }
-        for j in 0..f.saturating_sub(1) {
-            rest[j * row_bytes..j * row_bytes + row_bytes].copy_from_slice(first);
-        }
+    let stride = image.width as usize * 4;
+    let offset = (cy * image.width as usize + cx) * 4;
+    let layout = match Layout::with_stride(cw as u32, ch as u32, 4, stride, Dtype::U8) {
+        Ok(layout) => layout,
+        Err(_) => return DecodedImage { width: 0, height: 0, rgba: Vec::new() },
+    };
+    let view = match ImageView::from_bytes(&image.rgba[offset..], layout) {
+        Ok(view) => view,
+        Err(_) => return DecodedImage { width: 0, height: 0, rgba: Vec::new() },
+    };
+    let width = (cw * f) as u32;
+    let height = (ch * f) as u32;
+    match resize_view(&view, width, height, ResizeAlg::Nearest) {
+        Ok(rgba) => DecodedImage { width, height, rgba },
+        Err(_) => DecodedImage { width: 0, height: 0, rgba: Vec::new() },
     }
-
-    DecodedImage { width: out_w as u32, height: out_h as u32, rgba: out }
 }
 
 pub fn oriented(
@@ -248,101 +252,60 @@ pub enum ChannelOrder {
     Bgra,
 }
 
-pub fn apply_orientation(image: &DecodedImage, orientation: Orientation) -> DecodedImage {
-    orient_in_order(image, orientation, ChannelOrder::Rgba)
-}
-
 pub fn orient_in_order(
     image: &DecodedImage,
     orientation: Orientation,
     order: ChannelOrder,
 ) -> DecodedImage {
-    let (w, h) = (image.width as usize, image.height as usize);
-    let (out_w, out_h) = {
-        let o = oriented_size((image.width, image.height), orientation);
-        (o.0 as usize, o.1 as usize)
-    };
+    let oriented = apply_orientation(image, orientation);
+    if order == ChannelOrder::Bgra { bgra_in_place(oriented) } else { oriented }
+}
 
-    let mut out = vec![0u8; w * h * 4];
-    let src = &image.rgba;
-    let stride = w * 4;
-    let dst_stride = out_w * 4;
-    let swap = order == ChannelOrder::Bgra;
-    let put = |out: &mut [u8], src_px: &[u8]| {
-        let mut px = [src_px[0], src_px[1], src_px[2], src_px[3]];
-        if swap {
-            rgba_to_bgra(&mut px);
-        }
-        out.copy_from_slice(&px);
-    };
-
+fn apply_ukiyo_orientation(
+    image: &DecodedImage,
+    orientation: Orientation,
+) -> Result<DecodedImage, ukiyo::image::Error> {
     if orientation == Orientation::Normal {
-        if !swap {
-            return image.clone();
-        }
-        for (d, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-            put(d, s);
-        }
-        return DecodedImage { rgba: out, width: image.width, height: image.height };
+        return Ok(image.clone());
     }
+    if image.width == 0 || image.height == 0 {
+        let (width, height) = oriented_size((image.width, image.height), orientation);
+        return Ok(DecodedImage { width, height, rgba: Vec::new() });
+    }
+    let layout = Layout::new(image.width, image.height, 4, Dtype::U8)?;
+    let view = ImageView::from_bytes(&image.rgba, layout)?;
+    let output = match orientation {
+        Orientation::FlipH => flip(&view, Flip::Horizontal)?,
+        Orientation::FlipV => flip(&view, Flip::Vertical)?,
+        Orientation::Rotate90 => rotate(&view, Rotation::Cw90)?,
+        Orientation::Rotate180 => rotate(&view, Rotation::Cw180)?,
+        Orientation::Rotate270 => rotate(&view, Rotation::Cw270)?,
+        Orientation::Transpose => {
+            let rotated = rotate(&view, Rotation::Cw90)?;
+            flip(&rotated.as_view(), Flip::Horizontal)?
+        }
+        Orientation::Transverse => {
+            let rotated = rotate(&view, Rotation::Cw270)?;
+            flip(&rotated.as_view(), Flip::Horizontal)?
+        }
+        Orientation::Normal => unreachable!(),
+    };
+    Ok(DecodedImage {
+        width: output.width(),
+        height: output.height(),
+        rgba: output.as_bytes().to_vec(),
+    })
+}
 
-    match orientation {
-        Orientation::FlipV if !swap => {
-            for y in 0..h {
-                let s = y * stride;
-                let d = (h - 1 - y) * stride;
-                out[d..d + stride].copy_from_slice(&src[s..s + stride]);
-            }
-        }
-        Orientation::FlipV => {
-            for y in 0..h {
-                let s = y * stride;
-                let d = (h - 1 - y) * stride;
-                for x in 0..w {
-                    put(&mut out[d + x * 4..d + x * 4 + 4], &src[s + x * 4..s + x * 4 + 4]);
-                }
-            }
-        }
-        Orientation::FlipH => {
-            for y in 0..h {
-                let row = &src[y * stride..y * stride + stride];
-                let drow = &mut out[y * stride..y * stride + stride];
-                for x in 0..w {
-                    let d = (w - 1 - x) * 4;
-                    put(&mut drow[d..d + 4], &row[x * 4..x * 4 + 4]);
-                }
-            }
-        }
-        Orientation::Rotate180 => {
-            for y in 0..h {
-                let row = &src[y * stride..y * stride + stride];
-                let dy = h - 1 - y;
-                let drow = &mut out[dy * stride..dy * stride + stride];
-                for x in 0..w {
-                    let d = (w - 1 - x) * 4;
-                    put(&mut drow[d..d + 4], &row[x * 4..x * 4 + 4]);
-                }
-            }
-        }
-        _ => {
-            for y in 0..h {
-                let row = &src[y * stride..y * stride + stride];
-                for x in 0..w {
-                    let (nx, ny) = match orientation {
-                        Orientation::Transpose => (y, x),
-                        Orientation::Rotate90 => (h - 1 - y, x),
-                        Orientation::Transverse => (h - 1 - y, w - 1 - x),
-                        Orientation::Rotate270 => (y, w - 1 - x),
-                        _ => (x, y),
-                    };
-                    let d = ny * dst_stride + nx * 4;
-                    put(&mut out[d..d + 4], &row[x * 4..x * 4 + 4]);
-                }
-            }
+pub fn apply_orientation(image: &DecodedImage, orientation: Orientation) -> DecodedImage {
+    match apply_ukiyo_orientation(image, orientation) {
+        Ok(oriented) => oriented,
+        Err(_) => {
+            let (width, height) = oriented_size((image.width, image.height), orientation);
+            let len = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+            DecodedImage { width, height, rgba: vec![0; len] }
         }
     }
-
-    DecodedImage { rgba: out, width: out_w as u32, height: out_h as u32 }
 }
 
 /// Largest display-buffer edge in pixels. A single `RenderImage` must fit the

@@ -1,14 +1,10 @@
-mod avif;
-mod jxl;
-mod raster;
-#[cfg(feature = "raw")]
-mod raw;
 mod svg;
+mod ukiyo_decoder;
 
 use std::path::Path;
 use std::time::Duration;
 
-pub use raster::MAX_ANIMATION_BYTES;
+pub const MAX_ANIMATION_BYTES: usize = 512 * 1024 * 1024;
 pub use svg::warm_font_database;
 
 #[derive(Debug, Clone)]
@@ -96,20 +92,7 @@ pub trait Decoder: Send + Sync {
 }
 
 fn decoders() -> &'static [&'static dyn Decoder] {
-    #[cfg(feature = "raw")]
-    {
-        &[
-            &svg::SvgDecoder,
-            &jxl::JxlDecoder,
-            &avif::AvifDecoder,
-            &raw::RawDecoder,
-            &raster::RasterDecoder,
-        ]
-    }
-    #[cfg(not(feature = "raw"))]
-    {
-        &[&svg::SvgDecoder, &jxl::JxlDecoder, &avif::AvifDecoder, &raster::RasterDecoder]
-    }
+    &[&svg::SvgDecoder, &ukiyo_decoder::UkiyoDecoder]
 }
 
 /// Case-insensitive extension match without allocating a lowered `String`.

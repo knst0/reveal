@@ -11,7 +11,7 @@ pub struct SvgDecoder;
 static SYSTEM_FONTS: OnceLock<Arc<FontSetup>> = OnceLock::new();
 
 struct FontSetup {
-    db: Arc<usvg::fontdb::Database>,
+    resolver: usvg::FontdbResolver,
     default_family: Option<String>,
 }
 
@@ -147,17 +147,18 @@ fn font_setup() -> Arc<FontSetup> {
             if let Some(name) = families.monospace.clone() {
                 db.set_monospace_family(name);
             }
-            Arc::new(FontSetup { db: Arc::new(db), default_family: families.sans_serif })
+            let resolver = usvg::FontdbResolver::new(move || db);
+            Arc::new(FontSetup { resolver, default_family: families.sans_serif })
         })
         .clone()
 }
 
-fn apply_font_setup(options: &mut usvg::Options<'_>) {
+fn apply_font_setup(options: &mut usvg::Options) -> Arc<FontSetup> {
     let setup = font_setup();
-    options.fontdb = setup.db.clone();
     if let Some(name) = setup.default_family.clone() {
         options.font_family = name;
     }
+    setup
 }
 
 pub fn warm_font_database() {
@@ -193,8 +194,9 @@ impl Decoder for SvgDecoder {
             resources_dir: req.path.parent().map(Path::to_path_buf),
             ..usvg::Options::default()
         };
-        apply_font_setup(&mut options);
-        let tree = usvg::Tree::from_data(req.bytes, &options)
+        let setup = apply_font_setup(&mut options);
+        let resolvers = usvg::Resolvers { font: &setup.resolver, ..usvg::Resolvers::default() };
+        let tree = usvg::Tree::from_data(req.bytes, &options, &resolvers)
             .map_err(|e| DecodeError::Decode(e.to_string()))?;
 
         let intrinsic = tree.size();

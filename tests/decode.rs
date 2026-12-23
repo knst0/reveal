@@ -176,7 +176,7 @@ fn svg_rasterisation_stays_within_the_pixel_budget() {
 }
 
 #[test]
-fn a_long_animation_is_truncated_to_stay_within_memory() {
+fn an_oversized_animation_is_rejected_to_stay_within_memory() {
     let (w, h) = (600u32, 600u32);
     let per_frame = w as usize * h as usize * 4;
     let budget_frames = reveal::decode::MAX_ANIMATION_BYTES / per_frame;
@@ -198,12 +198,9 @@ fn a_long_animation_is_truncated_to_stay_within_memory() {
     }
 
     let path = Path::new("long.gif");
-    let out = decode::decode(&req(path, &bytes)).unwrap();
-    let Decoded::Animation(frames) = out.decoded else { panic!("expected animation") };
-    assert!(frames.len() < frame_count, "the animation should have been truncated");
-    let total: usize = frames.iter().map(|f| f.image.rgba.len()).sum();
-    assert!(
-        total <= reveal::decode::MAX_ANIMATION_BYTES + per_frame,
-        "kept {total} bytes, over the budget"
-    );
+    let error = match decode::decode(&req(path, &bytes)) {
+        Ok(_) => panic!("oversized animation should be rejected before exceeding the budget"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("exceeds limit"), "unexpected error: {error}");
 }

@@ -74,7 +74,6 @@ jobs:
         run: |
           cargo check --locked --all-targets
           cargo check --locked --no-default-features --all-targets
-          cargo check --locked --no-default-features --features raw --all-targets
           cargo check --locked --features tools --all-targets
 
   audit:

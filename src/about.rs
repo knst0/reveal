@@ -89,9 +89,12 @@ mod tests {
             .skip(1)
             .take_while(|line| !line.starts_with('['))
         {
-            let Some((name, _)) = line.split_once('=') else {
+            let Some((name, spec)) = line.split_once('=') else {
                 continue;
             };
+            if spec.contains("path =") {
+                continue;
+            }
             let name = name.trim();
             if !name.is_empty() {
                 names.push(name);
@@ -101,9 +104,7 @@ mod tests {
 
         for name in names {
             let credited = name;
-            if (credited == "rawler" && !cfg!(feature = "raw"))
-                || (credited == "self_update" && !cfg!(feature = "updates"))
-            {
+            if credited == "self_update" && !cfg!(feature = "updates") {
                 continue;
             }
             assert!(
@@ -115,8 +116,6 @@ mod tests {
 
     #[test]
     fn optional_dependencies_track_features() {
-        let listed = DEPENDENCIES.iter().any(|d| d.name == "rawler");
-        assert_eq!(listed, cfg!(feature = "raw"));
         let listed = DEPENDENCIES.iter().any(|d| d.name == "self_update");
         assert_eq!(listed, cfg!(feature = "updates"));
     }
