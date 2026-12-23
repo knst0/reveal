@@ -66,6 +66,7 @@ actions! {
     CompareAlign => "compare_align",
     CompareAlignPixels => "compare_align_pixels",
     Escape => "escape",
+    Quit => "quit",
 }
 
 /// Actions that a viewer can perform on its own. Keeping the mapping next to
@@ -120,7 +121,8 @@ impl Action {
             | Action::CompareFlip
             | Action::CompareAlign
             | Action::CompareAlignPixels
-            | Action::Escape => return None,
+            | Action::Escape
+            | Action::Quit => return None,
         })
     }
 }
@@ -302,4 +304,5 @@ pub const DEFAULT_BINDINGS: &[(Action, &[&str])] = &[
     (Action::CompareAlign, &["g"]),
     (Action::CompareAlignPixels, &["shift+g"]),
     (Action::Escape, &["escape"]),
+    (Action::Quit, &["shift+escape"]),
 ];

@@ -79,6 +79,7 @@ pub fn action_label(action: Action) -> &'static str {
         Action::CompareAlignPixels => "Compare: Align Pixels",
         Action::Settings => "Settings",
         Action::Escape => "Cancel / Close",
+        Action::Quit => "Quit",
     }
 }
 

@@ -32,6 +32,14 @@ fn default_bindings_match_upstream() {
 }
 
 #[test]
+fn shift_escape_quits_the_app() {
+    let b = Bindings::default();
+    let shift = Modifiers { shift: true, ..Default::default() };
+    assert_eq!(b.action_for("escape", shift), Some(Action::Quit));
+    assert_eq!(b.action_for("escape", Modifiers::default()), Some(Action::Escape));
+}
+
+#[test]
 fn legacy_key_names_from_saved_configs_are_migrated() {
     let mut b = Bindings::default();
     let mut overrides = BTreeMap::new();
@@ -122,7 +130,7 @@ fn exported_overrides_reproduce_the_same_bindings() {
 
 #[test]
 fn all_actions_lists_every_action() {
-    assert_eq!(reveal::input::ALL_ACTIONS.len(), 29);
+    assert_eq!(reveal::input::ALL_ACTIONS.len(), 30);
 }
 
 #[test]
@@ -157,6 +165,7 @@ fn action_names_are_the_on_disk_format() {
         (Action::CompareAlign, "compare_align"),
         (Action::CompareAlignPixels, "compare_align_pixels"),
         (Action::Escape, "escape"),
+        (Action::Quit, "quit"),
     ] {
         assert_eq!(action.name(), expected);
         assert_eq!(Action::from_name(expected), Some(action));

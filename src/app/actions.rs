@@ -70,6 +70,7 @@ impl RevealApp {
                     self.open_settings(cx);
                 }
             }
+            Action::Quit => cx.quit(),
             Action::Escape => {
                 if self.context_menu.is_some() {
                     self.context_menu = None;
