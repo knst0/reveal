@@ -155,7 +155,8 @@ pub fn is_newer(current: &str, candidate: &str) -> bool {
 }
 
 pub fn is_prerelease(version: &str) -> bool {
-    version.trim_start_matches('v').contains('-')
+    let version = version.trim_start_matches('v').trim();
+    version.split('+').next().unwrap_or_default().contains('-')
 }
 
 pub fn accepts(channel: Channel, version: &str) -> bool {
@@ -214,9 +215,16 @@ pub fn pick_upgrade<'a>(
     current: &str,
     versions: impl IntoIterator<Item = &'a str>,
 ) -> Option<&'a str> {
-    versions.into_iter().filter(|v| accepts(channel, v) && is_newer(current, v)).max_by(|a, b| {
-        if is_newer(a, b) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }
-    })
+    let mut best: Option<&'a str> = None;
+    for version in versions {
+        if !accepts(channel, version) || !is_newer(current, version) {
+            continue;
+        }
+        if best.is_none_or(|current_best| is_newer(current_best, version)) {
+            best = Some(version);
+        }
+    }
+    best
 }
 
 #[cfg(not(feature = "updates"))]
@@ -243,6 +251,7 @@ fn latest_version(channel: Channel) -> Result<Option<String>, String> {
     let list = self_update::backends::github::ReleaseList::configure()
         .repo_owner(REPO_OWNER)
         .repo_name(REPO_NAME)
+        .filter_target(self_update::get_target())
         .build()
         .map_err(|e| e.to_string())?
         .fetch()
@@ -275,6 +284,7 @@ pub fn install(channel: Channel) -> UpdateStatus {
         .show_download_progress(false)
         .show_output(false)
         .no_confirm(true)
+        .checksum_from_asset("SHA256SUMS")
         .build()
         .and_then(|updater| updater.update());
 

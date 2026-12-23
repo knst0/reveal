@@ -55,3 +55,18 @@ fn a_symlink_into_the_bundle_still_resolves_to_the_bundle() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn build_metadata_does_not_make_a_stable_release_a_prerelease() {
+    use reveal::update::is_prerelease;
+    assert!(!is_prerelease("1.2.3+git-abcdef"));
+    assert!(is_prerelease("1.2.3-rc.1+git-abcdef"));
+}
+
+#[test]
+fn equally_named_versions_do_not_confuse_the_pick() {
+    assert_eq!(
+        pick_upgrade(Channel::Stable, "0.6.0", ["1.0.0", "1.0.0+build", "1.0.1"]),
+        Some("1.0.1")
+    );
+}
