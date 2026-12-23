@@ -69,7 +69,7 @@ fn show_main_window(state: &Rc<RefCell<MainWindow>>, cx: &mut App) {
         WindowBounds::Windowed(bounds)
     };
 
-    match cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(window_bounds),
             titlebar: Some(app::titlebar::titlebar_options("Reveal")),
@@ -82,13 +82,16 @@ fn show_main_window(state: &Rc<RefCell<MainWindow>>, cx: &mut App) {
             window.focus(&focus, cx);
             view
         },
-    ) {
+    );
+    let state = state.clone();
+    cx.spawn(async move |cx| match opening.await {
         Ok(handle) => {
             state.borrow_mut().handle = Some(handle);
-            cx.activate(true);
+            cx.update(|cx| cx.activate(true));
         }
         Err(e) => log::warn!("failed to open main window: {e}"),
-    }
+    })
+    .detach();
 }
 
 fn main() {
@@ -144,9 +147,10 @@ fn main() {
         let closed_main = main_window.clone();
         cx.on_window_closed(move |_cx, window_id| {
             let mut state = closed_main.borrow_mut();
-            if state.handle.is_some_and(|handle| {
-                gpui::AnyWindowHandle::from(handle).window_id() == window_id
-            }) {
+            if state
+                .handle
+                .is_some_and(|handle| gpui::AnyWindowHandle::from(handle).window_id() == window_id)
+            {
                 state.handle = None;
             }
         })

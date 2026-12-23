@@ -164,28 +164,35 @@ impl RevealApp {
             ..Default::default()
         };
 
-        let handle = match cx.open_window(options, |window, cx| {
+        let opening = cx.open_window(options, |window, cx| {
             let view = cx.new(|cx| SettingsWindow::new(state, owner, cx));
             window.focus(&view.read(cx).focus.clone(), cx);
             view
-        }) {
-            Ok(handle) => handle,
-            Err(e) => {
-                log::warn!("failed to open settings window: {e}");
-                return;
-            }
-        };
+        });
 
-        if let Ok(view) = handle.entity(cx) {
-            self.settings_release = Some(cx.observe_release(&view, |this, _, cx| {
-                this.settings_window = None;
-                if let Some((config, bindings)) = this.settings_baseline.take() {
-                    this.apply_config(config, bindings);
-                    cx.notify();
+        cx.spawn(async move |this, cx| {
+            let handle = match opening.await {
+                Ok(handle) => handle,
+                Err(e) => {
+                    log::warn!("failed to open settings window: {e}");
+                    return;
                 }
-            }));
-        }
-        self.settings_window = Some(handle);
+            };
+            this.update(cx, |this, cx| {
+                if let Ok(view) = handle.entity(cx) {
+                    this.settings_release = Some(cx.observe_release(&view, |this, _, cx| {
+                        this.settings_window = None;
+                        if let Some((config, bindings)) = this.settings_baseline.take() {
+                            this.apply_config(config, bindings);
+                            cx.notify();
+                        }
+                    }));
+                }
+                this.settings_window = Some(handle);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {

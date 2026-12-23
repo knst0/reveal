@@ -100,12 +100,7 @@ mod tests {
         assert!(!names.is_empty(), "no dependencies parsed from the manifest");
 
         for name in names {
-            // The manifest aliases the upstream package names.
-            let credited = match name {
-                "gpui" => "gpui-fast",
-                "gpui_platform" => "gpui-fast-platform",
-                other => other,
-            };
+            let credited = name;
             if (credited == "rawler" && !cfg!(feature = "raw"))
                 || (credited == "self_update" && !cfg!(feature = "updates"))
             {

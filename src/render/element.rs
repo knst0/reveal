@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Corners, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, RenderImage, Size, Style, Window, px,
+    App, Bounds, Corners, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, RenderImage, Size, Style, Window, px,
 };
 
 use super::ViewTransform;
@@ -28,14 +28,6 @@ impl ImageElement {
         crop: Option<(u32, u32, u32, u32)>,
     ) -> Self {
         Self { image, intrinsic, transform, frame_index, crop }
-    }
-}
-
-impl IntoElement for ImageElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
