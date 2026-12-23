@@ -1,3 +1,4 @@
+mod psd;
 mod svg;
 mod ukiyo_decoder;
 
@@ -92,7 +93,7 @@ pub trait Decoder: Send + Sync {
 }
 
 fn decoders() -> &'static [&'static dyn Decoder] {
-    &[&svg::SvgDecoder, &ukiyo_decoder::UkiyoDecoder]
+    &[&svg::SvgDecoder, &ukiyo_decoder::UkiyoDecoder, &psd::PsdDecoder]
 }
 
 /// Case-insensitive extension match without allocating a lowered `String`.

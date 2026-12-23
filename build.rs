@@ -213,38 +213,129 @@ fn minor_version(version: &str) -> String {
 
 fn crate_metadata(crate_name: &str, version: &str) -> Metadata {
     let fallback = Metadata { license: String::new(), repository: String::new() };
-    let Some(manifest) = registry_manifest(crate_name, version) else {
-        println!("cargo:warning=no registry manifest for {crate_name} {version}");
+    let Some(path) = crate_manifest_path(crate_name, version) else {
+        println!("cargo:warning=no manifest for {crate_name} {version}");
         return fallback;
     };
-    let Ok(manifest) = manifest.parse::<toml::Table>() else {
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        println!("cargo:warning=unreadable manifest for {crate_name} {version}");
+        return fallback;
+    };
+    let Ok(manifest) = text.parse::<toml::Table>() else {
+        println!("cargo:warning=invalid manifest for {crate_name} {version}");
         return fallback;
     };
     let manifest = toml::Value::Table(manifest);
-    let Some(package) = manifest.get("package") else {
-        return fallback;
-    };
-    let field =
-        |key: &str| package.get(key).and_then(toml::Value::as_str).unwrap_or_default().to_owned();
+    let field = |key: &str| resolve_package_field(&path, &manifest, key).unwrap_or_default();
     Metadata { license: field("license"), repository: field("repository") }
 }
 
-fn registry_manifest(crate_name: &str, version: &str) -> Option<String> {
-    let cargo_home = std::env::var_os("CARGO_HOME")
+fn cargo_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".cargo")))
         .or_else(|| {
             std::env::var_os("USERPROFILE").map(|home| std::path::Path::new(&home).join(".cargo"))
-        })?;
+        })
+}
 
-    let registries = std::fs::read_dir(cargo_home.join("registry").join("src")).ok()?;
-    for registry in registries.flatten() {
-        let path = registry.path().join(format!("{crate_name}-{version}")).join("Cargo.toml");
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            return Some(text);
+fn crate_manifest_path(crate_name: &str, version: &str) -> Option<std::path::PathBuf> {
+    let cargo_home = cargo_home()?;
+    if let Ok(registries) = std::fs::read_dir(cargo_home.join("registry").join("src")) {
+        for registry in registries.flatten() {
+            let path = registry.path().join(format!("{crate_name}-{version}")).join("Cargo.toml");
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let checkouts = std::fs::read_dir(cargo_home.join("git").join("checkouts")).ok()?;
+    for repo in checkouts.flatten() {
+        let Ok(revisions) = std::fs::read_dir(repo.path()) else { continue };
+        for revision in revisions.flatten() {
+            if let Some(path) = find_package_manifest(&revision.path(), crate_name, version, 0) {
+                return Some(path);
+            }
         }
     }
     None
+}
+
+fn find_package_manifest(
+    dir: &std::path::Path,
+    crate_name: &str,
+    version: &str,
+    depth: usize,
+) -> Option<std::path::PathBuf> {
+    if depth > 4 {
+        return None;
+    }
+    let manifest_path = dir.join("Cargo.toml");
+    if manifest_path.is_file()
+        && let Ok(text) = std::fs::read_to_string(&manifest_path)
+        && let Ok(manifest) = text.parse::<toml::Table>()
+    {
+        let manifest = toml::Value::Table(manifest);
+        let name = manifest
+            .get("package")
+            .and_then(|package| package.get("name"))
+            .and_then(toml::Value::as_str);
+        if name == Some(crate_name)
+            && resolve_package_field(&manifest_path, &manifest, "version").as_deref()
+                == Some(version)
+        {
+            return Some(manifest_path);
+        }
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some(".git" | "target" | "vendor")) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Some(found) =
+                find_package_manifest(&entry.path(), crate_name, version, depth + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn resolve_package_field(
+    manifest_path: &std::path::Path,
+    manifest: &toml::Value,
+    key: &str,
+) -> Option<String> {
+    let value = manifest.get("package")?.get(key)?;
+    match value {
+        toml::Value::String(text) => Some(text.clone()),
+        toml::Value::Table(table)
+            if table.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
+        {
+            let root = workspace_manifest(manifest_path)?;
+            let text = std::fs::read_to_string(root).ok()?;
+            let root: toml::Table = text.parse().ok()?;
+            root.get("workspace")?.get("package")?.get(key)?.as_str().map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
+fn workspace_manifest(manifest_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut dir = manifest_path.parent()?;
+    loop {
+        let candidate = dir.join("Cargo.toml");
+        if candidate.is_file()
+            && let Ok(text) = std::fs::read_to_string(&candidate)
+            && let Ok(parsed) = text.parse::<toml::Table>()
+            && parsed.contains_key("workspace")
+        {
+            return Some(candidate);
+        }
+        dir = dir.parent()?;
+    }
 }
 
 fn escape(value: &str) -> String {

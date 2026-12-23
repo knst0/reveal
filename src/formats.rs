@@ -33,6 +33,21 @@ pub const FORMATS: &[FormatInfo] = &[
     FormatInfo { extension: "svg", mime: "image/svg+xml", description: "SVG image" },
     FormatInfo { extension: "svgz", mime: "image/svg+xml-compressed", description: "SVG image" },
     FormatInfo { extension: "jxl", mime: "image/jxl", description: "JPEG XL image" },
+    FormatInfo {
+        extension: "psd",
+        mime: "image/vnd.adobe.photoshop",
+        description: "Photoshop document",
+    },
+    FormatInfo {
+        extension: "psb",
+        mime: "image/vnd.adobe.photoshop",
+        description: "Photoshop large document",
+    },
+    FormatInfo {
+        extension: "psdt",
+        mime: "image/vnd.adobe.photoshop",
+        description: "Photoshop template",
+    },
     FormatInfo { extension: "cr2", mime: "image/x-canon-cr2", description: "Canon raw image" },
     FormatInfo { extension: "cr3", mime: "image/x-canon-cr3", description: "Canon raw image" },
     FormatInfo { extension: "crw", mime: "image/x-canon-crw", description: "Canon raw image" },
@@ -91,6 +106,7 @@ fn uti(mime: &str, extension: &str) -> String {
         "image/avif-sequence" => "public.avif".to_owned(),
         "image/svg+xml" => "public.svg-image".to_owned(),
         "image/jxl" => "public.jpeg-xl".to_owned(),
+        "image/vnd.adobe.photoshop" => "com.adobe.photoshop-image".to_owned(),
         _ => format!("io.github.knst0.reveal.{extension}"),
     }
 }
