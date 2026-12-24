@@ -6,7 +6,7 @@
 
 A fast image viewer, built with Rust and GPUI.
 
-<img width="1376" height="926" alt="{9D20585B-FC8C-4D2F-A5A3-DDF77C90430D}" src="https://github.com/user-attachments/assets/57652456-b88e-4ee6-970b-727d88ba3e3f" />
+<img width="1280" height="858" alt="reveal-screenshot" src="https://github.com/user-attachments/assets/6d482f80-6a8b-40cf-a659-6c17ebf5ec6b" />
 
 ## Install
 
