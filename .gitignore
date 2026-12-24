@@ -1,6 +1,5 @@
 /target
 /.idea
-
-# Agents
 /.claude
 /nul
+.DS_Store

@@ -13,7 +13,6 @@ exclude = [
     "changelog/*",
     "release-staging/*",
     ".github/*",
-    ".changeset/*",
     ".gitattributes",
     "flatpak/*",
     "*.tar.gz",

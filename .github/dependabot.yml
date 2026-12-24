@@ -11,14 +11,3 @@ updates:
           - '*'
     commit-message:
       prefix: 'ci'
-
-  - package-ecosystem: github-actions
-    directory: /.github/actions/setup-rust
-    schedule:
-      interval: weekly
-    groups:
-      actions:
-        patterns:
-          - '*'
-    commit-message:
-      prefix: 'ci'

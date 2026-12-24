@@ -1,8 +1,20 @@
-# reveal
+# Changelog
 
-## 0.6.0
+## [Unreleased]
 
-### Minor Changes
+### Added
+
+- Add Photoshop document support: open `.psd`, `.psb`, and `.psdt` files with their merged composite decoded to RGBA.
+- Press Shift+Esc to quit Reveal.
+
+### Fixed
+
+- Pinch-to-zoom now works on trackpads.
+- Fix closing the window on macOS: reopening Reveal from the Dock or Applications now restores the main window, and opening images from Finder while the window is closed creates it again.
+
+## [0.6.0] - 2026-11-11
+
+### Added
 
 - 7e70bd3: Add a compare view with two independent viewers: side-by-side tiles (`B`) or a slider with a movable cut (`V`); `X` flips the orientation.
 
@@ -10,14 +22,14 @@
 - 7ced0d4: Read interface colours from `palette.json` in the config directory (`{"dark": {...}, "light": {...}}` with `#rrggbb` values) and reload it live, so a wallpaper-driven theme generator such as Noctalia can recolour Reveal.
 - 4ead289: Add a Top bar setting (Auto / Show / Hide). Auto hides the bar with navigation and window buttons under tiling window managers such as niri, sway and Hyprland, and keeps it on Windows, macOS and floating desktops.
 
-### Patch Changes
+### Fixed
 
 - abd8845: The right-click menu flips and snaps so it never extends past the window edge.
 - 536d269: Zooming keeps the point under the cursor in place, including image edges and the empty canvas around the image, instead of recentring the image.
 
-## 0.5.0
+## [0.5.0] - 2026-10-16
 
-### Minor Changes
+### Added
 
 - a04d0a2: Add about page tab in settings with links to repository, licenses and technical information.
 - 205b13d: Draw the window header ourselves on every platform. The toolbar now doubles as
@@ -31,7 +43,7 @@
 - 205b13d: Add an interface scale setting. The whole interface can be rendered at 88%, 100%,
   125% or 150%.
 
-### Patch Changes
+### Fixed
 
 - 6a654f6: Fix memory growth when the shown image is replaced: the previous image is now evicted from the GPU sprite atlas instead of being kept for the lifetime of the window. Most visible with on-disk reload, where every save of the watched file retained another full display buffer.
 - 72a3021: Trim cache bookkeeping overhead: yield prefetch offsets from an iterator instead of a fresh `Vec`, drop the unbounded `ImageCache::sizes` map in favour of the directory's bounded size hints, filter cancel sets with hash sets, and evict the cheapest entry without cloning every key and sorting.
@@ -45,17 +57,17 @@
   720x30000 size, which exceeds the GPU texture limit. The long edge is now
   capped at 8192px with the aspect ratio preserved.
 
-## 0.4.2
+## [0.4.2] - 2026-09-07
 
-### Patch Changes
+### Fixed
 
 - 904403c: Fix the interface rendering without any text on macOS. `gpui_platform` was built
   without the `font-kit` feature, so `gpui_macos` had no font backend and silently
   skipped every glyph in the toolbar, status bar, menus and settings.
 
-## 0.4.1
+## [0.4.1] - 2026-09-07
 
-### Patch Changes
+### Fixed
 
 - 6c893a3: Fix AVIF decoding defects. Animated files keep their AV1 decoder state across
   frames so sequences with inter-frame dependencies decode, images using the
@@ -97,35 +109,35 @@
   `Session Manager\Environment` instead of the non-existent `HKLM\Environment`,
   and read the same key when checking whether the entry is already present.
 
-## 0.4.0
+## [0.4.0] - 2026-09-07
 
-### Minor Changes
+### Added
 
 - 697bd4a: Ship native installers and packages: `reveal-setup.exe` for Windows, a macOS
   universal `.app` and `.dmg`, a single Homebrew cask that installs the app and
   puts `reveal` on the PATH, and a Flatpak with a signed repository.
 
-## 0.3.2
+## [0.3.2] - 2026-09-07
 
-### Patch Changes
+### Fixed
 
 - a9403e1: Magnify from the original pixels instead of the downscaled display copy, so zooming into a large image with nearest-neighbour sampling shows true detail rather than an upscaled blur. Also drop the redundant full-resolution buffer the display copy kept alongside its render image.
 
-## 0.3.1
+## [0.3.1] - 2026-09-06
 
-### Patch Changes
+### Fixed
 
 - 1fa2283: Switch gpui to the zed v1.18.0 git dependency and migrate to its updated APIs (`Application::with_platform`, `paint_image` bounds, `flex_grow`, `Window::focus`, executor timers).
 
-## 0.3.0
+## [0.3.0] - 2026-09-05
 
-### Minor Changes
+### Added
 
 - 0748ef5: Decode AVIF (stills, animations and grid images) with rav1d and zenavif-parse, and drop `dds` from the advertised formats. Extension support is now gated on `ImageFormat::reading_enabled()`, so the format list only advertises what actually decodes.
 - 0b1ebc2: Add "Open Image" (Ctrl+O) and "Open Folder" (Ctrl+Shift+O) to open a file or folder from a native dialog, also available from the context menu.
 - 3b321f1: Implement "Paste Image" (Ctrl+V) to display an image from the clipboard.
 
-### Patch Changes
+### Fixed
 
 - dd8dcaa: Cap the memory a single animation may use so a long GIF, APNG or WebP no longer exhausts memory.
 - 0abb106: Open the window immediately instead of waiting for the first decode and a full directory scan; the folder is scanned in the background and dropped or dialog-opened files no longer freeze the interface.
@@ -150,25 +162,25 @@
 - 0df41e9: Report the original image size in the status bar and make "Original" show true 1:1 pixels instead of the downscaled copy.
 - 3b321f1: Restore the window position, size, maximized and fullscreen state between runs, and honour the "Start fullscreen" setting.
 
-## 0.2.1
+## [0.2.1] - 2026-09-04
 
-### Patch Changes
+### Fixed
 
 - 8fdde9b: Fix update checks and automatic installation, which silently did nothing.
 - b88e580: Show the application name as "Reveal" instead of "reveal" on Windows.
 
-## 0.2.0
+## [0.2.0] - 2026-09-04
 
-### Minor Changes
+### Added
 
 - 44f966f: Add a "Set defaults" button in Settings that registers Reveal as a handler for every supported image format. macOS releases now ship a `Reveal.app` bundle, without which Reveal could not be selected as a default application at all.
 
-### Patch Changes
+### Fixed
 
 - 0702554: Release the left mouse button drag state when the pointer leaves the window.
 
-## 0.1.0
+## [0.1.0] - 2026-09-04
 
-### Minor Changes
+### Added
 
 - 62e7d0d: Initial release of reveal, a fast image viewer.

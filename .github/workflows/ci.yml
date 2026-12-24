@@ -14,9 +14,8 @@ on:
       - 'build.rs'
       - 'rust-toolchain.toml'
       - '.cargo/**'
-      - '.changeset/**'
-      - '.github/actions/**'
       - '.github/scripts/**'
+      - 'CHANGELOG.md'
       - '.github/workflows/**'
 
 permissions: {}

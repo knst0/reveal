@@ -29,8 +29,8 @@ jobs:
     permissions:
       contents: write
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
       sha: ${{ steps.meta.outputs.sha }}
       branch: ${{ steps.bump.outputs.branch }}
     steps:
@@ -39,40 +39,64 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
+      - id: release
+        name: Prepare release
+        uses: shllcd/actions/prepare-release@v1
+        with:
+          source: changelog
+          bump: auto
+          write-changelog: 'true'
+          notes-file: ${{ runner.temp }}/RELEASE_NOTES.md
+          require-default-branch: 'true'
+
       - id: bump
         name: Bump the version on a release branch
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          CHANGED_FILES: ${{ steps.release.outputs.changed-files }}
         run: |
-          status=$(.github/scripts/changeset.sh status)
-          echo "$status"
-          version=$(printf '%s\n' "$status" |
-            sed -n 's/^[0-9]* changeset(s): .* -> \([0-9][0-9.]*\).*/\1/p' | head -n1)
-          [ -n "$version" ] || { echo "::error::no pending changesets; nothing to release"; exit 1; }
-
-          branch="release/v${version}"
+          set -euo pipefail
+          [ -n "$VERSION" ] || { echo "::error::no pending changelog entries; nothing to release"; exit 1; }
+          branch="release/${TAG}"
           git switch -c "$branch"
-
-          bumped=$(.github/scripts/changeset.sh version | tail -n1)
-          [ "$bumped" = "$version" ] ||
-            { echo "::error::version mismatch: expected ${version}, got ${bumped}"; exit 1; }
-
+          if [ -n "$CHANGED_FILES" ]; then
+            while IFS= read -r file; do
+              [ -n "$file" ] && git add -A -- "$file"
+            done <<< "$CHANGED_FILES"
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "chore(release): v${version}"
-
+          if git diff --cached --quiet; then
+            echo "::error::release changed no files"
+            exit 1
+          fi
+          perl -0pi -e 's/^version = "[^"]*"/version = "'"${VERSION}"'"/m' Cargo.toml
+          cargo metadata --format-version 1 > /dev/null
+          git add -- Cargo.toml Cargo.lock
+          git commit -m "chore(release): ${TAG}"
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
 
       - id: meta
         name: Resolve version and guard the tag
-        run: .github/scripts/version.sh
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [ -n "$TAG" ] || { echo "::error::missing release tag"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::tag ${TAG} already exists on origin"
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Release notes
-        run: .github/scripts/release-notes.sh | tee RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize release notes
+        run: cat "${{ runner.temp }}/RELEASE_NOTES.md" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-notes
-          path: RELEASE_NOTES.md
+          path: ${{ runner.temp }}/RELEASE_NOTES.md
           if-no-files-found: error
 
       - name: Push the release branch
@@ -134,10 +158,11 @@ jobs:
 
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
-      - uses: ./.github/actions/setup-rust
+      - uses: shllcd/actions/setup-rust@v1
         with:
           targets: ${{ matrix.target }}
           cache: 'false'
+          apt: libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev libasound2-dev libfontconfig-dev libgtk-3-dev libssl-dev fonts-dejavu-core
 
       - name: Build
         run: cargo build --release --locked --bin reveal --target ${{ matrix.target }}
@@ -235,21 +260,19 @@ jobs:
           DRAFT: ${{ inputs.draft }}
         run: .github/scripts/verify-artifacts.sh dist "${{ needs.prepare.outputs.version }}"
 
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum -- * | tee SHA256SUMS
-
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*
 
       - name: Tag and release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          DRAFT: ${{ inputs.draft }}
-        run: .github/scripts/github-release.sh
+        uses: shllcd/actions/publish-release@v1
+        with:
+          tag: ${{ needs.prepare.outputs.tag }}
+          notes-file: RELEASE_NOTES.md
+          files: dist/*
+          draft: ${{ inputs.draft }}
+          commit: 'false'
 
   homebrew:
     name: Bump Homebrew cask
@@ -293,16 +316,17 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-
-      - id: auth
-        name: Authenticate to crates.io
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - uses: shllcd/actions/setup-rust@v1
+        with:
+          cache: 'false'
 
       - name: Publish
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: .github/scripts/crates-publish.sh
+        uses: shllcd/actions/publish-crates@v1
+        with:
+          packages: reveal
+          version: ${{ needs.prepare.outputs.version }}
+          path: .
+          args: --locked --no-verify
 
   sync-pr:
     name: Sync PR into main
@@ -332,7 +356,7 @@ jobs:
           {
             cat RELEASE_NOTES.md
             printf '\n---\n\n'
-            printf 'Post-release sync — version bump, changelog, and consumed changesets for '
+            printf 'Post-release sync — version bump and changelog for '
             printf '**%s**, already published at https://github.com/%s/releases/tag/%s.\n\n' \
               "$TAG" "$REPO" "$TAG"
             printf 'Merge (do not squash) to keep the tagged commit reachable from `main`.\n'
