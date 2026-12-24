@@ -1,58 +1,24 @@
-[package]
-name = "reveal"
-version = "0.6.0"
+[workspace]
+members = ["crates/*", "xtask"]
+resolver = "3"
+
+[workspace.package]
+version = "0.7.0"
 edition = "2024"
-description = "A fast image viewer, built with Rust and GPUI."
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/knst0/reveal"
-readme = "README.md"
-keywords = ["image", "viewer", "gpui", "graphics"]
-categories = ["multimedia::images", "command-line-utilities"]
-exclude = [
-    "dist/*",
-    "changelog/*",
-    "release-staging/*",
-    ".github/*",
-    ".gitattributes",
-    "flatpak/*",
-    "*.tar.gz",
-    "*.zip",
-]
+publish = false
 
-[package.metadata.binstall]
-pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
-bin-dir = "{ bin }{ binary-ext }"
-pkg-fmt = "tgz"
-
-[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
-pkg-fmt = "zip"
-
-[[bin]]
-name = "reveal"
-path = "src/main.rs"
-
-[[bin]]
-name = "gen-icons"
-path = "src/bin/gen-icons.rs"
-required-features = ["tools"]
-
-[[bin]]
-name = "info-plist"
-path = "src/bin/info-plist.rs"
-required-features = ["tools"]
-
-[features]
-default = ["updates"]
-updates = ["dep:self_update"]
-tools = []
-
-[dependencies]
+[workspace.dependencies]
 arboard = "3"
 clap = { version = "4", features = ["derive"] }
 craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "0352075f0a8acbd2e88290c6036838079dc6b6ea" }
 crossbeam-channel = "0.5"
 directories = "6"
+embed-resource = "3.0"
 env_logger = "0.11"
+fluent-bundle = "0.16"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
@@ -60,56 +26,53 @@ image = "0.25"
 kamadak-exif = "0.6"
 lexical-sort = "0.3"
 log = "0.4"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-core-services = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false }
 open = "5"
 rand = "0.10"
+rayon = "1.12.0"
 resvg = "0.51"
+reveal-domain = { path = "crates/reveal-domain", version = "0.7.0" }
+reveal-metadata = { path = "crates/reveal-metadata", version = "0.7.0" }
+reveal-theme = { path = "crates/reveal-theme", version = "0.7.0" }
+reveal-ui = { path = "crates/reveal-ui", version = "0.7.0" }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "common-controls-v6"] }
-self_update = { version = "1.4", default-features = false, features = ["rustls", "ureq", "github", "archive-tar", "archive-zip", "compression-tar-gz", "compression-zip-deflate", "checksums"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+self_update = { version = "1.4", default-features = false, features = ["rustls", "ureq", "github", "archive-tar", "archive-zip", "compression-tar-gz", "compression-zip-deflate", "checksums"] }
+sys-locale = "0.3"
 thiserror = "2"
 trash = "5"
-ukiyo = { path = "../ukiyo/crates/ukiyo" }
+ukiyo = { package = "ukiyo-rs", git = "https://github.com/shllcd/ukiyo", rev = "584e703817c3adb8fa6e1ee1b37937b4207577ef" }
+unic-langid = "0.9"
 usvg = "0.51"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-arboard = { version = "3", features = ["wayland-data-control"] }
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 
-[build-dependencies]
-toml = "1.2"
-winres = "0.1"
+[profile.dev]
+debug = "line-tables-only"
 
-[dev-dependencies]
-criterion = "0.8"
-ravif = { version = "0.13", default-features = false, features = ["threading"] }
-rgb = "0.8"
-zune-core = "0.5"
-zune-jpegxl = "0.5"
+[profile.dev.build-override]
+opt-level = 2
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 4
-panic = "unwind"
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
-incremental = false
-
-[profile.dev]
-opt-level = 0
-debug = true
-split-debuginfo = "unpacked"
-
-[profile.dev.package."*"]
-opt-level = 3
-
-[[bench]]
-name = "resize"
-harness = false
-
-[[bench]]
-name = "navigate"
-harness = false
-
-[[bench]]
-name = "decode"
-harness = false

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Fuse the per-arch macOS binaries into Reveal.app and emit the .dmg release
-# artifacts.
+# Assemble Reveal.app and the .dmg release artifact.
 #   macos-bundle.sh <version> <downloaded-tarball-dir> <dest-dir>
 set -euo pipefail
 
@@ -12,21 +11,18 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-for arch in aarch64 x86_64; do
-  tar -xzf "${src}/reveal-${arch}-apple-darwin.tar.gz" -C "$work"
-  mv "${work}/reveal" "${work}/reveal-${arch}"
-done
+tar -xzf "${src}/reveal-aarch64-apple-darwin.tar.gz" -C "$work"
 
 app="${work}/Reveal.app/Contents"
 mkdir -p "${app}/MacOS" "${app}/Resources"
 
-lipo -create -output "${app}/MacOS/reveal" "${work}/reveal-aarch64" "${work}/reveal-x86_64"
+mv "${work}/reveal" "${app}/MacOS/reveal"
 chmod +x "${app}/MacOS/reveal"
-lipo -info "${app}/MacOS/reveal"
+file "${app}/MacOS/reveal"
 
-cp "${root}/resource/macos/reveal.icns" "${app}/Resources/reveal.icns"
+cp "${root}/assets/icons/app/reveal.icns" "${app}/Resources/reveal.icns"
 cp "${root}/LICENSE" "${app}/Resources/LICENSE"
-cargo run --quiet --features tools --bin info-plist -- "$version" > "${app}/Info.plist"
+cargo run --quiet --locked -p xtask --no-default-features -- info-plist "$version" > "${app}/Info.plist"
 plutil -lint "${app}/Info.plist"
 
 codesign --force --sign - --timestamp=none "${work}/Reveal.app"

@@ -26,13 +26,13 @@ modules:
   - name: reveal
     buildsystem: simple
     build-commands:
-      - cargo --offline build --release --locked --no-default-features
+      - cargo --offline build --release --locked -p reveal --no-default-features
       - install -Dm755 target/release/reveal /app/bin/reveal
-      - install -Dm644 resource/io.github.knst0.reveal.desktop
+      - install -Dm644 flatpak/io.github.knst0.reveal.desktop
         /app/share/applications/io.github.knst0.reveal.desktop
-      - install -Dm644 resource/io.github.knst0.reveal.metainfo.xml
+      - install -Dm644 flatpak/io.github.knst0.reveal.metainfo.xml
         /app/share/metainfo/io.github.knst0.reveal.metainfo.xml
-      - install -Dm644 resource/reveal.svg
+      - install -Dm644 assets/icons/app/reveal.svg
         /app/share/icons/hicolor/scalable/apps/io.github.knst0.reveal.svg
     sources:
       - type: dir

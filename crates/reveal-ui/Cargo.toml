@@ -1,0 +1,19 @@
+[package]
+name = "reveal-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "UI widgets for Reveal"
+
+[dependencies]
+gpui.workspace = true
+image.workspace = true
+log.workspace = true
+reveal-domain.workspace = true
+reveal-theme.workspace = true
+
+[lints]
+workspace = true

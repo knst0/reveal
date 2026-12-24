@@ -1,0 +1,20 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["icons"]
+icons = ["dep:image", "dep:resvg", "dep:usvg"]
+
+[dependencies]
+image = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
+reveal-metadata.workspace = true
+usvg = { workspace = true, optional = true }
+
+[lints]
+workspace = true

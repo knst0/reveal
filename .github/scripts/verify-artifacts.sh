@@ -10,15 +10,14 @@ expected=(
   "reveal-x86_64-unknown-linux-gnu.tar.gz"
   "reveal-aarch64-unknown-linux-gnu.tar.gz"
   "reveal-aarch64-apple-darwin.tar.gz"
-  "reveal-x86_64-apple-darwin.tar.gz"
   "reveal-x86_64-pc-windows-msvc.zip"
   "reveal-setup.exe"
   "reveal-${version}-macos.dmg"
 )
 
-# A draft run builds the Flatpak bundles but does not publish the repo, so the
+# A dry run builds the Flatpak bundles but does not publish the repo, so the
 # exported single-file bundles only exist on a real release.
-if [ "${DRAFT:-false}" != true ]; then
+if [ "${DRY_RUN:-false}" != true ]; then
   expected+=(
     "reveal-${version}-x86_64.flatpak"
     "reveal-${version}-aarch64.flatpak"

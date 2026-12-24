@@ -1,0 +1,12 @@
+[package]
+name = "reveal-metadata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Image formats, application identity and packaging metadata for Reveal"
+
+[lints]
+workspace = true

@@ -22,7 +22,6 @@ DefaultDirName={autopf}\Reveal
 DefaultGroupName=Reveal
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\reveal.exe
-LicenseFile={#SourcePath}\..\..\..\LICENSE
 OutputDir={#DistDir}
 OutputBaseFilename=reveal-setup
 Compression=lzma2
@@ -36,6 +35,7 @@ ChangesEnvironment=yes
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addtopath"; Description: "Add Reveal to PATH"; GroupDescription: "Integration:"
+Name: "associate"; Description: "Associate with supported formats"; GroupDescription: "Integration:"
 
 [Files]
 Source: "{#ExePath}"; DestDir: "{app}"; Flags: ignoreversion
@@ -52,6 +52,7 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
   ValueType: expandsz; ValueName: "Path"; \
   ValueData: "{olddata};{app}"; Tasks: addtopath; \
   Check: NeedsAddPath('{app}')
+#include "reveal-associations.iss"
 
 [Run]
 Filename: "{app}\reveal.exe"; Description: "{cm:LaunchProgram,Reveal}"; Flags: nowait postinstall skipifsilent

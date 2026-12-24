@@ -17,8 +17,19 @@ if (-not (Test-Path $iscc)) {
 $env:REVEAL_VERSION = $Version
 $env:REVEAL_EXE = (Resolve-Path "$root\target\$Target\release\reveal.exe").Path
 $env:REVEAL_DIST = $root
+$associations = Join-Path $PSScriptRoot 'windows\reveal-associations.iss'
 
-& $iscc "$PSScriptRoot\windows\reveal.iss"
-if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+Push-Location $root
+try {
+    & cargo run --quiet --locked -p xtask --no-default-features -- windows-associations $associations
+    if ($LASTEXITCODE -ne 0) { throw "xtask failed with exit code $LASTEXITCODE" }
 
-Get-ChildItem "$root\reveal-setup.exe"
+    & $iscc "$PSScriptRoot\windows\reveal.iss"
+    if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+    Get-ChildItem "$root\reveal-setup.exe"
+}
+finally {
+    Pop-Location
+    Remove-Item -Force -ErrorAction SilentlyContinue $associations
+}

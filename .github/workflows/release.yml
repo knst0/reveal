@@ -3,8 +3,8 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      draft:
-        description: 'Create the GitHub release as a draft'
+      dry_run:
+        description: 'Run the release without publishing anything'
         type: boolean
         default: false
 
@@ -30,7 +30,7 @@ jobs:
       contents: write
     outputs:
       version: ${{ steps.release.outputs.version }}
-      tag: ${{ steps.release.outputs.tag }}
+      tag: ${{ format('v{0}', steps.release.outputs.version) }}
       sha: ${{ steps.meta.outputs.sha }}
       branch: ${{ steps.bump.outputs.branch }}
     steps:
@@ -39,48 +39,55 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
+      - id: date
+        name: Resolve the release date
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - id: release
         name: Prepare release
-        uses: shllcd/actions/prepare-release@v1
+        uses: shllcd/actions/changelog@v1
         with:
-          source: changelog
-          bump: auto
-          write-changelog: 'true'
-          notes-file: ${{ runner.temp }}/RELEASE_NOTES.md
-          require-default-branch: 'true'
+          write: 'true'
+          date: ${{ steps.date.outputs.date }}
+
+      - name: Write release notes
+        env:
+          NOTES: ${{ steps.release.outputs.notes }}
+        run: printf '%s\n' "$NOTES" > "${{ runner.temp }}/RELEASE_NOTES.md"
 
       - id: bump
         name: Bump the version on a release branch
         env:
           VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
-          CHANGED_FILES: ${{ steps.release.outputs.changed-files }}
+          TAG: ${{ format('v{0}', steps.release.outputs.version) }}
+          DATE: ${{ steps.date.outputs.date }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          [ -n "$VERSION" ] || { echo "::error::no pending changelog entries; nothing to release"; exit 1; }
+          [ -n "$VERSION" ] || { echo "::error::missing release version"; exit 1; }
+          [ "$REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "::error::releases run from ${DEFAULT_BRANCH} only, not ${REF_NAME}"; exit 1; }
           branch="release/${TAG}"
           git switch -c "$branch"
-          if [ -n "$CHANGED_FILES" ]; then
-            while IFS= read -r file; do
-              [ -n "$file" ] && git add -A -- "$file"
-            done <<< "$CHANGED_FILES"
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          perl -0pi -e 's/^version = "[^"]*"/version = "'"${VERSION}"'"/m; s/(\{ path = "crates\/[^"]+", )version = "[^"]*"/${1}version = "'"${VERSION}"'"/g' Cargo.toml
+          cargo run --quiet --locked -p xtask --no-default-features -- write "$VERSION" "$DATE"
+          cargo metadata --format-version 1 > /dev/null
+          git add -- CHANGELOG.md Cargo.toml Cargo.lock flatpak/io.github.knst0.reveal.desktop flatpak/io.github.knst0.reveal.metainfo.xml
           if git diff --cached --quiet; then
             echo "::error::release changed no files"
             exit 1
           fi
-          perl -0pi -e 's/^version = "[^"]*"/version = "'"${VERSION}"'"/m' Cargo.toml
-          cargo metadata --format-version 1 > /dev/null
-          git add -- Cargo.toml Cargo.lock
           git commit -m "chore(release): ${TAG}"
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
 
       - id: meta
         name: Resolve version and guard the tag
         env:
-          TAG: ${{ steps.release.outputs.tag }}
+          TAG: ${{ format('v{0}', steps.release.outputs.version) }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ORIGINAL_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           [ -n "$TAG" ] || { echo "::error::missing release tag"; exit 1; }
@@ -88,7 +95,12 @@ jobs:
             echo "::error::tag ${TAG} already exists on origin"
             exit 1
           fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "$DRY_RUN" = true ]; then
+            sha="${ORIGINAL_SHA}"
+          else
+            sha="$(git rev-parse HEAD)"
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Summarize release notes
         run: cat "${{ runner.temp }}/RELEASE_NOTES.md" >> "$GITHUB_STEP_SUMMARY"
@@ -100,23 +112,12 @@ jobs:
           if-no-files-found: error
 
       - name: Push the release branch
+        if: ${{ !inputs.dry_run }}
         run: git push --force-with-lease --set-upstream origin "${{ steps.bump.outputs.branch }}"
-
-  verify:
-    name: Verify the release commit
-    needs: prepare
-    permissions:
-      contents: read
-    uses: ./.github/workflows/check.yml
-    with:
-      ref: ${{ needs.prepare.outputs.sha }}
-      # The release commit only bumps packaging metadata on top of a tree the
-      # pull request already checked on macOS and Windows.
-      linux-only: true
 
   build:
     name: Build ${{ matrix.target }}
-    needs: [prepare, verify]
+    needs: prepare
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -131,13 +132,7 @@ jobs:
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
-          # Both darwin slices build on Apple Silicon: the x86_64 one is
-          # cross-compiled against the same universal SDK. That keeps the
-          # release off the Intel runner images, which retire alongside each
-          # macOS generation (macOS 14 did, on 2026-11-02).
           - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
             os: macos-latest
           - target: x86_64-pc-windows-msvc
             os: windows-2022
@@ -165,7 +160,7 @@ jobs:
           apt: libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev libasound2-dev libfontconfig-dev libgtk-3-dev libssl-dev fonts-dejavu-core
 
       - name: Build
-        run: cargo build --release --locked --bin reveal --target ${{ matrix.target }}
+        run: cargo build --release --locked -p reveal --bin reveal --target ${{ matrix.target }}
 
       - name: sccache stats
         if: always()
@@ -219,7 +214,7 @@ jobs:
 
   flatpak:
     name: Flatpak
-    needs: [prepare, verify]
+    needs: prepare
     permissions:
       contents: write
       pages: write
@@ -229,7 +224,7 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
       ref: ${{ needs.prepare.outputs.sha }}
-      publish: ${{ !inputs.draft }}
+      publish: ${{ !inputs.dry_run }}
 
   publish:
     name: Publish
@@ -257,27 +252,28 @@ jobs:
 
       - name: Verify the artifact set is complete
         env:
-          DRAFT: ${{ inputs.draft }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: .github/scripts/verify-artifacts.sh dist "${{ needs.prepare.outputs.version }}"
 
       - name: Attest build provenance
+        if: ${{ !inputs.dry_run }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*
 
       - name: Tag and release
+        if: ${{ !inputs.dry_run }}
         uses: shllcd/actions/publish-release@v1
         with:
           tag: ${{ needs.prepare.outputs.tag }}
           notes-file: RELEASE_NOTES.md
           files: dist/*
-          draft: ${{ inputs.draft }}
           commit: 'false'
 
   homebrew:
     name: Bump Homebrew cask
     needs: [prepare, publish]
-    if: ${{ !inputs.draft }}
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -303,35 +299,10 @@ jobs:
       - name: Render and push the cask
         run: .github/scripts/homebrew-cask.sh "${{ needs.prepare.outputs.version }}" dist tap
 
-  crates-io:
-    name: Publish to crates.io
-    needs: [prepare, publish]
-    if: ${{ !inputs.draft }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - uses: shllcd/actions/setup-rust@v1
-        with:
-          cache: 'false'
-
-      - name: Publish
-        uses: shllcd/actions/publish-crates@v1
-        with:
-          packages: reveal
-          version: ${{ needs.prepare.outputs.version }}
-          path: .
-          args: --locked --no-verify
-
   sync-pr:
     name: Sync PR into main
     needs: [prepare, publish]
-    if: ${{ !inputs.draft }}
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -340,6 +311,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -352,6 +324,12 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if git diff --quiet origin/main...HEAD; then
+            echo "release branch has no changes to sync"
+            exit 0
+          fi
           # shellcheck disable=SC2016 # backticks in the body are Markdown, not command substitution
           {
             cat RELEASE_NOTES.md

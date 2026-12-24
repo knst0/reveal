@@ -1,0 +1,43 @@
+[package]
+name = "reveal-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Domain logic for Reveal"
+
+[dependencies]
+craft-psd.workspace = true
+crossbeam-channel.workspace = true
+directories.workspace = true
+fluent-bundle.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+lexical-sort.workspace = true
+log.workspace = true
+rand.workspace = true
+rayon.workspace = true
+resvg.workspace = true
+reveal-metadata.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+self_update = { workspace = true, optional = true }
+thiserror.workspace = true
+ukiyo.workspace = true
+unic-langid.workspace = true
+usvg.workspace = true
+
+[features]
+default = ["updates"]
+updates = ["dep:self_update"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { workspace = true, features = ["CFString"] }
+objc2-core-services = { workspace = true, features = ["std", "LSConstants", "LSInfo", "LaunchServices"] }
+objc2-foundation = { workspace = true, features = ["NSString", "objc2-core-foundation"] }
+objc2-uniform-type-identifiers = { workspace = true, features = ["std", "UTType"] }
+
+[lints]
+workspace = true

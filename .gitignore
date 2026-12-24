@@ -1,5 +1,2 @@
-/target
-/.idea
-/.claude
-/nul
+target/
 .DS_Store
