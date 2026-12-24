@@ -83,8 +83,33 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
 }
 
 pub fn reveal_in_folder(path: &Path) -> Result<(), String> {
-    let parent = path.parent().unwrap_or(path);
-    open::that_detached(parent).map_err(|e| e.to_string())
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut command = Command::new("explorer.exe");
+        command.raw_arg(format!("/select,\"{}\"", path.display()));
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let parent = path.parent().unwrap_or(path);
+        open::that_detached(parent).map_err(|e| e.to_string())
+    }
 }
 
 pub fn start_directory(current: Option<&Path>) -> Option<PathBuf> {

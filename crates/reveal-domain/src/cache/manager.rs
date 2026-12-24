@@ -16,6 +16,7 @@ struct Inflight {
     id: RequestId,
     kind: TaskKind,
     index: usize,
+    bytes: usize,
 }
 
 pub struct ImageCache {
@@ -106,7 +107,7 @@ impl ImageCache {
             self.loader.promote(id);
             return;
         }
-        self.request_new(path, self.current, true, None);
+        self.request_new(path, self.current, true);
     }
 
     fn request_display_path(&mut self, path: &Path) {
@@ -128,7 +129,7 @@ impl ImageCache {
         let index = self.store.index_of(path).unwrap_or(self.current);
         let output = entry.output.clone();
         let id = self.loader.request_display(path.to_path_buf(), index, output, self.render);
-        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Display, index });
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Display, index, bytes: 0 });
         self.display_requests.insert(path.to_path_buf(), id);
     }
 
@@ -136,26 +137,26 @@ impl ImageCache {
         if self.inflight.iter().any(|entry| entry.path == path) {
             return;
         }
+        let estimated = estimate_decoded_bytes(path).unwrap_or(0);
         let id = self.loader.request_decode(path.to_path_buf(), index, self.render, Priority::Explicit);
-        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, index });
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, index, bytes: estimated });
     }
 
-    fn request_new(&mut self, path: &Path, index: usize, explicit: bool, size: Option<u64>) {
+    fn request_new(&mut self, path: &Path, index: usize, explicit: bool) {
         if self.store.contains(path) || self.inflight.iter().any(|entry| entry.path == path) {
             return;
         }
+        let estimated = estimate_decoded_bytes(path).or_else(|| std::fs::metadata(path).ok().map(|meta| meta.len() as usize)).unwrap_or(0);
         if !explicit {
-            let len = size.or_else(|| std::fs::metadata(path).ok().map(|meta| meta.len()));
-            if let Some(len) = len {
-                let remaining = self.store.capacity_bytes().saturating_sub(self.store.used_bytes());
-                if (len as usize) > remaining {
-                    return;
-                }
+            let inflight: usize = self.inflight.iter().filter(|entry| entry.kind == TaskKind::Decode).map(|entry| entry.bytes).sum();
+            let remaining = self.store.capacity_bytes().saturating_sub(self.store.used_bytes()).saturating_sub(inflight);
+            if estimated > remaining {
+                return;
             }
         }
         let priority = if explicit { Priority::Explicit } else { Priority::Prefetch };
         let id = self.loader.request_decode(path.to_path_buf(), index, self.render, priority);
-        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, index });
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, index, bytes: estimated });
     }
 
     pub fn prefetch_neighbours(&mut self, dir: &Directory) {
@@ -183,7 +184,7 @@ impl ImageCache {
                         self.request_display_path(&path);
                     }
                 } else if index.abs_diff(current_index) <= PREFETCH_RADIUS.max(0) as usize {
-                    self.request_new(&path, index, false, dir.size_at(index));
+                    self.request_new(&path, index, false);
                 }
             }
         }
@@ -306,6 +307,10 @@ impl ImageCache {
         }
         self.store.remove(path);
     }
+}
+
+fn estimate_decoded_bytes(path: &Path) -> Option<usize> {
+    super::super::decode::probe_dimensions(path).map(|(width, height)| (width as usize).saturating_mul(height as usize).saturating_mul(4))
 }
 
 pub fn default_threads() -> usize {

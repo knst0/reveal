@@ -1,6 +1,5 @@
 pub mod associations;
 pub mod cache;
-pub mod changelog;
 pub mod color;
 pub mod compare;
 pub mod config;
@@ -14,6 +13,7 @@ pub mod locale;
 pub mod migration_v0_6;
 pub mod panes;
 pub mod playback;
+pub mod releases;
 pub mod thumbnail;
 pub mod update;
 pub mod viewer;

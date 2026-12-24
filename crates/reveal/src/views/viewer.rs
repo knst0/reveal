@@ -64,6 +64,9 @@ impl RevealApp {
     }
 
     pub(crate) fn render_image_area(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        for texture in self.pending_quick_drops.drain(..) {
+            cx.drop_image(texture, Some(window));
+        }
         if self.quick.open {
             return div().flex_grow(1.).relative().overflow_hidden().child(self.render_bento(p, window, cx));
         }

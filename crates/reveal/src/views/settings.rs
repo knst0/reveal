@@ -1,8 +1,8 @@
 use gpui::AppContext;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, px,
+    Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, div, px,
 };
 use reveal_domain::config::Paths;
 use reveal_domain::geometry::{THEMES, TOOLBARS, UI_SCALES};
@@ -26,7 +26,12 @@ pub struct SettingsWindow {
     external: Option<(Palette, Palette)>,
     catalog: Catalog,
     window_title: String,
+    changelog: Vec<reveal_domain::releases::Release>,
     menu_drag: Option<MenuDrag>,
+    body_scroll: gpui::ScrollHandle,
+    scroll_drag: Option<reveal_ui::ScrollDrag>,
+    auto_scroll: Option<reveal_ui::AutoScroll>,
+    auto_scroll_token: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +50,21 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let window_title = catalog.localizer(state.config.language).settings_title();
-        Self { focus: cx.focus_handle(), state, owner, paths, external, catalog, window_title, menu_drag: None }
+        Self {
+            focus: cx.focus_handle(),
+            state,
+            owner,
+            paths,
+            external,
+            catalog,
+            window_title,
+            changelog: reveal_domain::releases::releases(),
+            menu_drag: None,
+            body_scroll: gpui::ScrollHandle::new(),
+            scroll_drag: None,
+            auto_scroll: None,
+            auto_scroll_token: 0,
+        }
     }
 
     fn localizer(&self) -> Localizer {
@@ -127,6 +146,109 @@ impl SettingsWindow {
             .p(rem(reveal_theme::PANEL_PADDING))
             .gap(rem(reveal_theme::SPACE_3))
             .overflow_y_scroll()
+            .track_scroll(&self.body_scroll)
+    }
+
+    fn begin_scroll_drag(&mut self, pointer_y: f32) {
+        self.scroll_drag = reveal_ui::begin_scroll_drag(&self.body_scroll, pointer_y);
+        if self.scroll_drag.is_some() {
+            self.stop_auto_scroll();
+        }
+    }
+
+    fn update_scroll_drag(&mut self, pointer_y: f32) -> bool {
+        let Some(drag) = self.scroll_drag else {
+            return false;
+        };
+        reveal_ui::update_scroll_drag(&self.body_scroll, drag, pointer_y).is_some()
+    }
+
+    fn handle_middle_down(&mut self, event: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        if self.stop_auto_scroll() {
+            cx.notify();
+        } else if self.body_scroll.bounds().contains(&event.position) {
+            self.start_auto_scroll(event.position, cx);
+        }
+    }
+
+    fn handle_pointer_move(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.scroll_drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
+            changed |= self.update_scroll_drag(f32::from(event.position.y));
+        }
+        if let Some(auto) = self.auto_scroll.as_mut() {
+            auto.update(event.position);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn stop_auto_scroll(&mut self) -> bool {
+        if self.auto_scroll.take().is_some() {
+            self.auto_scroll_token = self.auto_scroll_token.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn start_auto_scroll(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) {
+        self.auto_scroll_token = self.auto_scroll_token.wrapping_add(1);
+        let token = self.auto_scroll_token;
+        self.auto_scroll = Some(reveal_ui::AutoScroll::new(origin));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let keep = this.update(cx, |this, cx| this.advance_auto_scroll(token, cx)).unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn advance_auto_scroll(&mut self, token: u64, cx: &mut Context<Self>) -> bool {
+        if self.auto_scroll_token != token {
+            return false;
+        }
+        let Some(auto) = self.auto_scroll else {
+            return false;
+        };
+        if reveal_ui::auto_scroll_offset(&self.body_scroll, &auto, 0.016).is_some() {
+            cx.notify();
+        }
+        true
+    }
+
+    fn render_scrollbar(&self, p: Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        reveal_ui::scrollbar_strip("settings-scrollbar", p, &self.body_scroll, self.auto_scroll)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.begin_scroll_drag(f32::from(event.position.y));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.handle_middle_down(event, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+                this.handle_pointer_move(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &gpui::MouseUpEvent, _window, _cx| {
+                    this.scroll_drag = None;
+                }),
+            )
     }
 
     pub(crate) fn show_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -515,24 +637,25 @@ impl SettingsWindow {
     fn render_changelog_tab(&self, p: Palette) -> impl IntoElement {
         let localizer = self.localizer();
         let mut body = self.settings_body().gap(rem(32.));
-        for release in reveal_domain::changelog::RELEASES {
-            let mut block = div().flex().flex_col().gap(rem(8.)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_size(rem(17.)).text_color(color(p.text_accent)).child(localizer.changelog_version(release.version)))
-                    .child(div().text_size(rem(12.)).text_color(color(p.text_muted)).child(release.date)),
-            );
-            for section in release.sections {
-                let title = match section.title {
+        for release in &self.changelog {
+            let mut heading = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_size(rem(17.)).text_color(color(p.text_accent)).child(localizer.changelog_version(&release.version)));
+            if !release.date.is_empty() {
+                heading = heading.child(div().text_size(rem(12.)).text_color(color(p.text_muted)).child(release.date.clone()));
+            }
+            let mut block = div().flex().flex_col().gap(rem(8.)).child(heading);
+            for section in &release.sections {
+                let title = match section.title.as_str() {
                     "Added" => localizer.changelog_added(),
                     "Changed" => localizer.changelog_changed(),
                     "Fixed" => localizer.changelog_fixed(),
                     other => other.to_owned(),
                 };
                 block = block.child(div().text_color(color(p.text)).child(title));
-                for item in section.items {
+                for item in &section.items {
                     block = block.child(
                         div().flex().items_start().gap_2().child(div().text_color(color(p.text_muted)).child("\u{2022}")).child(
                             div()
@@ -541,7 +664,7 @@ impl SettingsWindow {
                                 .whitespace_normal()
                                 .text_size(rem(12.))
                                 .text_color(color(p.text_muted))
-                                .child(*item),
+                                .child(item.clone()),
                         ),
                     );
                 }
@@ -739,16 +862,53 @@ impl Render for SettingsWindow {
             .text_size(rem(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| this.on_key(event, window, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _e, _w, cx| this.finish_menu_drag(cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                    if this.stop_auto_scroll() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.handle_middle_down(event, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.scroll_drag = None;
+                    this.finish_menu_drag(cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+                this.handle_pointer_move(event, cx);
+            }))
+            .on_scroll(cx.listener(|this, _event: &gpui::ScrollEvent, _window, cx| {
+                if this.stop_auto_scroll() {
+                    cx.notify();
+                }
+            }))
             .child(header(p, title, window))
             .child(self.render_tabs(tab, p, cx))
-            .child(match tab {
-                SettingsTab::General => self.render_general_tab(p, cx).into_any_element(),
-                SettingsTab::Menu => self.render_menu_tab(p, cx).into_any_element(),
-                SettingsTab::Keys => self.render_keys_tab(p, cx).into_any_element(),
-                SettingsTab::Changelog => self.render_changelog_tab(p).into_any_element(),
-                SettingsTab::About => self.render_about_tab(p, cx).into_any_element(),
-            })
+            .child(
+                div()
+                    .relative()
+                    .flex_grow(1.)
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .child(match tab {
+                        SettingsTab::General => self.render_general_tab(p, cx).into_any_element(),
+                        SettingsTab::Menu => self.render_menu_tab(p, cx).into_any_element(),
+                        SettingsTab::Keys => self.render_keys_tab(p, cx).into_any_element(),
+                        SettingsTab::Changelog => self.render_changelog_tab(p).into_any_element(),
+                        SettingsTab::About => self.render_about_tab(p, cx).into_any_element(),
+                    })
+                    .child(self.render_scrollbar(p, cx)),
+            )
             .child(self.render_footer(tab, dirty, p, cx))
             .children(resize_handles(window))
     }

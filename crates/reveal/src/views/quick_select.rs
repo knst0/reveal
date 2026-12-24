@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderImage, StatefulInteractiveElement,
-    Styled, Window, div, point, px,
+    AnyElement, Context, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, RenderImage,
+    StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use reveal_domain::geometry::{FitMode, ViewTransform};
 use reveal_domain::image_ops::downscaled_size;
@@ -15,7 +15,7 @@ use reveal_theme::{BASE_REM, Palette, RADIUS_SMALL};
 use reveal_ui::{ImageElement, color, rem};
 
 use crate::actions::modifiers_of;
-use crate::state::{QuickPhase, RevealApp, ThumbState};
+use crate::state::{QuickLayoutAnchor, QuickPhase, RevealApp, ThumbState};
 
 const TILE_TARGET_WIDTH: f32 = 190.0;
 const TILE_GAP: f32 = 8.0;
@@ -104,8 +104,13 @@ fn with_alpha(mut value: Hsla, alpha: f32) -> Hsla {
     value
 }
 
-fn quick_image_height(path: &Path, tile_width: f32, probes: &HashMap<PathBuf, (u32, u32)>, thumbs: &HashMap<PathBuf, ThumbState>) -> f32 {
-    let aspect = if let Some((width, height)) = probes.get(path).copied() {
+fn quick_image_height(
+    path: &Path,
+    tile_width: f32,
+    probes: &HashMap<PathBuf, Option<(u32, u32)>>,
+    thumbs: &HashMap<PathBuf, ThumbState>,
+) -> f32 {
+    let aspect = if let Some((width, height)) = probes.get(path).copied().flatten() {
         height as f32 / width.max(1) as f32
     } else if let Some(ThumbState::Ready(width, height)) = thumbs.get(path).copied() {
         height as f32 / width.max(1) as f32
@@ -195,6 +200,7 @@ impl RevealApp {
             .directory_probes
             .get(path)
             .copied()
+            .flatten()
             .or_else(|| match self.quick.thumbs.get(path) {
                 Some(ThumbState::Ready(width, height)) => Some((*width, *height)),
                 _ => None,
@@ -210,7 +216,7 @@ impl RevealApp {
     }
 
     fn predicted_image_rect(&self, pane: usize, path: &Path) -> AnimRect {
-        let Some((width, height)) = self.directory_probes.get(path).copied().or_else(|| match self.quick.thumbs.get(path) {
+        let Some((width, height)) = self.directory_probes.get(path).copied().flatten().or_else(|| match self.quick.thumbs.get(path) {
             Some(ThumbState::Ready(width, height)) => Some((*width, *height)),
             _ => None,
         }) else {
@@ -235,7 +241,6 @@ impl RevealApp {
     }
 
     pub(crate) fn open_quick_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_directory_probes();
         let pane = self.active_pane();
         let viewer = self.pane(pane);
         let directory = viewer.directory_path().to_path_buf();
@@ -257,32 +262,34 @@ impl RevealApp {
             self.quick.thumbs.clear();
             self.quick.textures.clear();
             self.quick.thumb_displays.clear();
-            self.quick.thumb_order.clear();
             self.quick.thumb_priority.clear();
-            self.quick.thumb_cursor = 0;
+            self.quick.texture_order.clear();
             self.quick.scroll = gpui::ScrollHandle::new();
             self.quick.columns = 0;
             self.quick.tile_width = 0.0;
             self.quick.viewport_height = 0.0;
+            self.probe_generation = self.probe_generation.wrapping_add(1);
+            self.directory_probes.clear();
         } else {
             self.quick.thumb_priority.clear();
-            self.quick.thumb_cursor = 0;
         }
+        self.stop_quick_auto_scroll();
+        self.quick.scroll_drag = None;
+        self.quick.layout_anchor = None;
         self.thumb_pause.store(false, std::sync::atomic::Ordering::Relaxed);
         self.quick.open = true;
         self.quick.pane = pane;
         self.quick.phase = QuickPhase::Opening;
         self.quick.selected = selected;
         self.quick.close_target = None;
-        let mut order: Vec<usize> = (0..self.quick.all.len()).collect();
-        order.sort_by_key(|index| index.abs_diff(selected));
-        self.quick.thumb_order = order.into_iter().map(|index| self.quick.all[index].clone()).collect();
         let layout = self.quick_layout(window);
+        self.stabilize_quick_scroll(&layout);
         self.quick.columns = layout.metrics.columns;
         self.quick.tile_width = layout.metrics.tile_width;
         self.quick.viewport_height = layout.metrics.viewport_height;
         self.scroll_quick_to_selected(window);
         let visible = self.visible_quick_paths(&layout);
+        self.request_quick_probes_for(&visible);
         self.request_quick_thumbs_for(&visible);
         self.context_menu = None;
         self.canvas_menu = None;
@@ -290,25 +297,35 @@ impl RevealApp {
         self.start_quick_animation(QUICK_OPEN_DURATION, cx);
     }
 
-    fn visible_quick_paths(&self, layout: &QuickLayout) -> Vec<PathBuf> {
+    fn visible_quick_indices(&self, layout: &QuickLayout, margin: f32) -> Vec<usize> {
         let scroll_y = f32::from(self.quick.scroll.offset().y);
-        let center = layout.area_height / 2.0;
-        let mut visible: Vec<(f32, PathBuf)> = layout
+        layout
             .tiles
             .iter()
             .enumerate()
             .filter_map(|(index, tile)| {
                 let top = tile.content_y * layout.scale + scroll_y;
                 let bottom = top + tile.image_height * layout.scale;
-                if bottom >= -layout.area_height * 0.25 && top <= layout.area_height * 1.25 {
-                    Some((((top + bottom) / 2.0 - center).abs(), self.quick.all[index].clone()))
-                } else {
-                    None
-                }
+                (bottom >= -margin && top <= layout.area_height + margin).then_some(index)
+            })
+            .collect()
+    }
+
+    fn visible_quick_paths(&self, layout: &QuickLayout) -> Vec<PathBuf> {
+        let scroll_y = f32::from(self.quick.scroll.offset().y);
+        let center = layout.area_height / 2.0;
+        let mut visible: Vec<(f32, usize)> = self
+            .visible_quick_indices(layout, layout.area_height * 0.25)
+            .into_iter()
+            .filter_map(|index| {
+                let tile = layout.tiles.get(index)?;
+                let top = tile.content_y * layout.scale + scroll_y;
+                let bottom = top + tile.image_height * layout.scale;
+                Some((((top + bottom) / 2.0 - center).abs(), index))
             })
             .collect();
         visible.sort_by(|a, b| a.0.total_cmp(&b.0));
-        visible.into_iter().map(|(_, path)| path).collect()
+        visible.into_iter().filter_map(|(_, index)| self.quick.all.get(index).cloned()).collect()
     }
 
     fn start_quick_animation(&mut self, duration: Duration, cx: &mut Context<Self>) {
@@ -390,7 +407,17 @@ impl RevealApp {
         self.quick.phase = QuickPhase::Closed;
         self.quick.pane = 0;
         self.quick.selected = 0;
+        self.quick.thumbs.clear();
+        self.quick.thumb_displays.clear();
         self.quick.thumb_priority.clear();
+        self.quick.texture_order.clear();
+        self.pending_quick_drops.extend(self.quick.textures.drain().map(|(_, texture)| texture));
+        self.quick_generation = self.quick_generation.wrapping_add(1);
+        self.quick_inflight = 0;
+        self.quick.scroll_drag = None;
+        self.quick.auto_scroll = None;
+        self.quick.auto_scroll_token = self.quick.auto_scroll_token.wrapping_add(1);
+        self.quick.layout_anchor = None;
         self.quick.anim_started = None;
         self.quick.close_target = None;
         self.quick.keyboard_nav = false;
@@ -419,7 +446,132 @@ impl RevealApp {
         target = target.clamp(-max_scroll, 0.0);
         if (target - current).abs() > 0.5 {
             self.quick.scroll.set_offset(point(px(0.0), px(target)));
+            self.quick.layout_anchor = None;
         }
+    }
+
+    fn quick_anchor_index(&self, layout: &QuickLayout) -> usize {
+        let visible = self.visible_quick_indices(layout, 0.0);
+        if visible.contains(&self.quick.selected) {
+            self.quick.selected
+        } else {
+            visible.first().copied().unwrap_or(self.quick.selected.min(layout.tiles.len().saturating_sub(1)))
+        }
+    }
+
+    fn stabilize_quick_scroll(&mut self, layout: &QuickLayout) {
+        if layout.tiles.is_empty() {
+            self.quick.layout_anchor = None;
+            return;
+        }
+        let scroll_y = f32::from(self.quick.scroll.offset().y);
+        if let Some(anchor) = self.quick.layout_anchor {
+            let user_scrolled = (scroll_y - anchor.scroll_y).abs() > 0.5;
+            if !user_scrolled && let Some(tile) = layout.tiles.get(anchor.index) {
+                let content_y = tile.content_y * layout.scale;
+                let delta = content_y - anchor.content_y;
+                if delta.abs() > 0.25 {
+                    let max_scroll = (layout.content_height * layout.scale - layout.area_height).max(0.0);
+                    let target = (scroll_y - delta).clamp(-max_scroll, 0.0);
+                    self.quick.scroll.set_offset(point(px(0.0), px(target)));
+                    self.quick.layout_anchor = Some(QuickLayoutAnchor { index: anchor.index, content_y, scroll_y: target });
+                    return;
+                }
+                self.quick.layout_anchor = Some(QuickLayoutAnchor { index: anchor.index, content_y, scroll_y });
+                return;
+            }
+        }
+        let index = self.quick_anchor_index(layout);
+        let content_y = layout.tiles.get(index).map_or(0.0, |tile| tile.content_y * layout.scale);
+        let scroll_y = f32::from(self.quick.scroll.offset().y);
+        self.quick.layout_anchor = Some(QuickLayoutAnchor { index, content_y, scroll_y });
+    }
+
+    pub(crate) fn begin_quick_scroll_drag(&mut self, pointer_y: f32) {
+        self.quick.scroll_drag = reveal_ui::begin_scroll_drag(&self.quick.scroll, pointer_y);
+        if self.quick.scroll_drag.is_some() {
+            self.stop_quick_auto_scroll();
+            self.quick.layout_anchor = None;
+        }
+    }
+
+    pub(crate) fn update_quick_scroll_drag(&mut self, pointer_y: f32) -> bool {
+        let Some(drag) = self.quick.scroll_drag else {
+            return false;
+        };
+        reveal_ui::update_scroll_drag(&self.quick.scroll, drag, pointer_y).is_some()
+    }
+
+    pub(crate) fn stop_quick_auto_scroll(&mut self) -> bool {
+        if self.quick.auto_scroll.take().is_some() {
+            self.quick.auto_scroll_token = self.quick.auto_scroll_token.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn handle_quick_middle_down(&mut self, event: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        if !self.quick.open || self.quick.phase != QuickPhase::Open {
+            return;
+        }
+        if self.stop_quick_auto_scroll() {
+            cx.notify();
+        } else if self.quick.scroll.bounds().contains(&event.position) {
+            self.start_quick_auto_scroll(event.position, cx);
+        }
+    }
+
+    pub(crate) fn handle_quick_pointer_move(&mut self, event: &gpui::MouseMoveEvent) -> bool {
+        if !self.quick.open || self.quick.phase != QuickPhase::Open {
+            return false;
+        }
+        let mut changed = false;
+        if self.quick.scroll_drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
+            changed |= self.update_quick_scroll_drag(f32::from(event.position.y));
+        }
+        if let Some(auto) = self.quick.auto_scroll.as_mut() {
+            auto.update(event.position);
+        }
+        if self.quick.keyboard_nav {
+            self.quick.keyboard_nav = false;
+            changed = true;
+        }
+        changed
+    }
+
+    pub(crate) fn start_quick_auto_scroll(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) {
+        self.quick.auto_scroll_token = self.quick.auto_scroll_token.wrapping_add(1);
+        let token = self.quick.auto_scroll_token;
+        self.quick.auto_scroll = Some(reveal_ui::AutoScroll::new(origin));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let keep = this.update(cx, |this, cx| this.advance_quick_auto_scroll(token, cx)).unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn advance_quick_auto_scroll(&mut self, token: u64, cx: &mut Context<Self>) -> bool {
+        if self.quick.auto_scroll_token != token
+            || self.quick.auto_scroll.is_none()
+            || !self.quick.open
+            || self.quick.phase != QuickPhase::Open
+        {
+            return false;
+        }
+        let Some(auto) = self.quick.auto_scroll else {
+            return false;
+        };
+        if reveal_ui::auto_scroll_offset(&self.quick.scroll, &auto, 0.016).is_some() {
+            cx.notify();
+        }
+        true
     }
 
     pub(crate) fn toggle_quick_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,6 +752,9 @@ impl RevealApp {
             .child(plate.child(name))
             .when(interactive, |tile| {
                 tile.on_mouse_move(cx.listener(move |this, _e, _window, cx| {
+                    if this.quick.scroll_drag.is_some() || this.quick.auto_scroll.is_some() {
+                        return;
+                    }
                     if this.quick.selected != index {
                         this.quick.selected = index;
                         this.quick.keyboard_nav = false;
@@ -637,12 +792,15 @@ impl RevealApp {
             .into_any_element()
     }
 
-    fn render_quick_flow_grid(&self, layout: &QuickLayout, p: Palette, dpr: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_quick_flow_grid(&self, layout: &QuickLayout, p: Palette, dpr: f32, cx: &mut Context<Self>) -> gpui::Div {
         let localizer = self.localizer();
-        let mut columns: Vec<Vec<AnyElement>> =
-            (0..layout.metrics.columns).map(|_| Vec::with_capacity(self.quick.all.len() / layout.metrics.columns + 1)).collect();
-        for (index, path) in self.quick.all.iter().enumerate() {
+        let visible = self.visible_quick_indices(layout, layout.area_height * 0.25);
+        let mut tiles: Vec<AnyElement> = Vec::with_capacity(visible.len());
+        for index in visible {
             let Some(tile) = layout.tiles.get(index) else {
+                continue;
+            };
+            let Some(path) = self.quick.all.get(index) else {
                 continue;
             };
             let element = self.quick_tile(
@@ -659,21 +817,56 @@ impl RevealApp {
                 },
                 cx,
             );
-            columns[index % layout.metrics.columns].push(element);
+            tiles.push(
+                div()
+                    .absolute()
+                    .left(rem(tile.content_x))
+                    .top(rem(tile.content_y))
+                    .w(rem(layout.metrics.tile_width))
+                    .h(rem(tile.image_height))
+                    .child(element)
+                    .into_any_element(),
+            );
         }
-        div()
+        let grid = div()
             .id("quick-grid")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.quick.scroll)
-            .on_scroll(cx.listener(|_this, _event, _window, cx| {
+            .on_scroll(cx.listener(|this, _event, _window, cx| {
+                this.stop_quick_auto_scroll();
+                this.quick.layout_anchor = None;
                 cx.notify();
             }))
-            .child(div().flex().items_start().gap(rem(layout.metrics.gap)).p(rem(layout.metrics.padding)).children(
-                columns.into_iter().map(|column| {
-                    div().w(rem(layout.metrics.tile_width)).flex_shrink_0().flex().flex_col().gap(rem(layout.metrics.gap)).children(column)
+            .child(div().relative().w_full().h(rem(layout.content_height)).children(tiles));
+        let scrollbar = reveal_ui::scrollbar_strip("quick-scrollbar", p, &self.quick.scroll, self.quick.auto_scroll)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.begin_quick_scroll_drag(f32::from(event.position.y));
+                    cx.stop_propagation();
+                    cx.notify();
                 }),
-            ))
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.handle_quick_middle_down(event, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+                if this.handle_quick_pointer_move(event) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &gpui::MouseUpEvent, _window, _cx| {
+                    this.quick.scroll_drag = None;
+                }),
+            );
+        div().size_full().relative().child(grid).child(scrollbar)
     }
 
     pub(crate) fn render_bento(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -682,11 +875,13 @@ impl RevealApp {
         }
         let localizer = self.localizer();
         let layout = self.quick_layout(window);
+        self.stabilize_quick_scroll(&layout);
         self.quick.columns = layout.metrics.columns;
         self.quick.tile_width = layout.metrics.tile_width;
         self.quick.viewport_height = layout.metrics.viewport_height;
         if self.quick.phase != QuickPhase::Closing {
             let visible = self.visible_quick_paths(&layout);
+            self.request_quick_probes_for(&visible);
             self.request_quick_thumbs_for(&visible);
         }
         let scale = layout.scale;
@@ -701,7 +896,8 @@ impl RevealApp {
         match self.quick.phase {
             QuickPhase::Open => {
                 let grid = self.render_quick_flow_grid(&layout, p, dpr, cx);
-                div().size_full().relative().overflow_hidden().bg(color(p.background)).occlude().child(grid)
+                let overlay = div().size_full().relative().overflow_hidden().bg(color(p.background)).occlude().child(grid);
+                crate::views::attach_quick_pointer(crate::views::attach_external_drop(overlay, cx), cx)
             }
             QuickPhase::Opening => {
                 let progress = ease_out_cubic(raw);
@@ -711,8 +907,12 @@ impl RevealApp {
                 let target = layout.tiles.get(self.quick.selected).map(|tile| Self::quick_tile_rect(&layout, tile, scroll_y));
                 let selected_column = layout.tiles.get(self.quick.selected).map_or(0, |tile| tile.column);
                 let selected_row = self.quick.selected / layout.metrics.columns.max(1);
-                let mut children: Vec<AnyElement> = Vec::with_capacity(self.quick.all.len() + 1);
-                for (index, path) in self.quick.all.iter().enumerate() {
+                let visible_indices = self.visible_quick_indices(&layout, layout.area_height * 0.25);
+                let mut children: Vec<AnyElement> = Vec::with_capacity(visible_indices.len() + 1);
+                for index in visible_indices {
+                    let Some(path) = self.quick.all.get(index) else {
+                        continue;
+                    };
                     let Some(tile) = layout.tiles.get(index) else {
                         continue;
                     };
@@ -755,7 +955,8 @@ impl RevealApp {
                 if let (Some(source), Some(target)) = (source, target) {
                     children.push(Self::quick_flying_card(source.lerp(target, zoom), texture, RADIUS_SMALL * scale * zoom, 1.0, p));
                 }
-                div().size_full().relative().overflow_hidden().bg(color(p.background)).occlude().children(children)
+                let overlay = div().size_full().relative().overflow_hidden().bg(color(p.background)).occlude().children(children);
+                crate::views::attach_quick_pointer(crate::views::attach_external_drop(overlay, cx), cx)
             }
             QuickPhase::Closing => {
                 let progress = ease_in_out_cubic(raw);
@@ -778,8 +979,12 @@ impl RevealApp {
                     selected_path.as_deref().map(|path| self.predicted_image_rect(pane, path))
                 };
                 let selected_column = layout.tiles.get(self.quick.selected).map_or(0, |tile| tile.column);
-                let mut children: Vec<AnyElement> = Vec::with_capacity(self.quick.all.len() + 1);
-                for (index, path) in self.quick.all.iter().enumerate() {
+                let visible_indices = self.visible_quick_indices(&layout, layout.area_height * 0.25);
+                let mut children: Vec<AnyElement> = Vec::with_capacity(visible_indices.len() + 1);
+                for index in visible_indices {
+                    let Some(path) = self.quick.all.get(index) else {
+                        continue;
+                    };
                     let Some(tile) = layout.tiles.get(index) else {
                         continue;
                     };
@@ -815,7 +1020,8 @@ impl RevealApp {
                 if let (Some(source), Some(target)) = (source, target) {
                     children.push(Self::quick_flying_card(source.lerp(target, progress), texture, RADIUS_SMALL * scale * fade, 1.0, p));
                 }
-                div().size_full().relative().overflow_hidden().bg(color(p.background)).occlude().children(children)
+                let overlay = div().size_full().relative().overflow_hidden().bg(color(p.background)).occlude().children(children);
+                crate::views::attach_quick_pointer(crate::views::attach_external_drop(overlay, cx), cx)
             }
             QuickPhase::Closed => div().size_full(),
         }

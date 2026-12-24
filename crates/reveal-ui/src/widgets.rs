@@ -18,15 +18,17 @@ pub fn bar(p: Palette) -> Div {
     div()
         .h(rem(TOOLBAR_HEIGHT))
         .flex_shrink_0()
-        .px(rem(TOOLBAR_PADDING))
         .flex()
         .items_center()
-        .gap_1()
         .bg(color(p.bar))
         .border_b_1()
         .border_color(color(p.border))
         .text_color(color(p.text))
         .text_size(rem(13.))
+}
+
+pub fn bar_content() -> Div {
+    div().h_full().flex_grow(1.).flex().items_center().gap_1().px(rem(TOOLBAR_PADDING))
 }
 
 pub fn status_bar(p: Palette) -> Div {

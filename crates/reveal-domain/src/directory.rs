@@ -16,16 +16,11 @@ pub struct Directory {
     dir: PathBuf,
     entries: Vec<PathBuf>,
     index: HashMap<PathBuf, usize>,
-    sizes: Vec<Option<u64>>,
     current: usize,
 }
 
-fn sort_entries(entries: &mut [PathBuf]) {
-    entries.sort_by(|a, b| {
-        let a = a.file_name().unwrap_or_default().to_string_lossy();
-        let b = b.file_name().unwrap_or_default().to_string_lossy();
-        lexical_sort::natural_lexical_cmp(&a, &b)
-    });
+fn sort_entries(entries: &mut [(String, PathBuf)]) {
+    entries.sort_by(|a, b| lexical_sort::natural_lexical_cmp(&a.0, &b.0));
 }
 
 fn build_index(entries: &[PathBuf]) -> HashMap<PathBuf, usize> {
@@ -36,8 +31,8 @@ fn build_index(entries: &[PathBuf]) -> HashMap<PathBuf, usize> {
     index
 }
 
-fn read_entries(dir: &Path) -> io::Result<(Vec<PathBuf>, Vec<Option<u64>>)> {
-    let mut entries: Vec<PathBuf> = Vec::new();
+fn read_entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(dir)?.flatten() {
         let file_type = match entry.file_type() {
             Ok(kind) => kind,
@@ -48,11 +43,11 @@ fn read_entries(dir: &Path) -> io::Result<(Vec<PathBuf>, Vec<Option<u64>>)> {
         if !is_file || !DecoderSet::is_supported(&path) {
             continue;
         }
-        entries.push(path);
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        entries.push((name, path));
     }
     sort_entries(&mut entries);
-    let sizes = entries.iter().map(|path| std::fs::metadata(path).ok().map(|meta| meta.len())).collect();
-    Ok((entries, sizes))
+    Ok(entries.into_iter().map(|(_, path)| path).collect())
 }
 
 pub fn split_target(path: &Path) -> (PathBuf, Option<PathBuf>) {
@@ -89,16 +84,15 @@ impl Directory {
         let (dir, file) = split_target(path);
         let entries: Vec<PathBuf> = file.into_iter().collect();
         let index = build_index(&entries);
-        let sizes = vec![None; entries.len()];
-        Self { dir, entries, index, sizes, current: 0 }
+        Self { dir, entries, index, current: 0 }
     }
 
     pub fn open_at(path: &Path) -> io::Result<Self> {
         let (dir, file) = split_target(path);
-        let (entries, sizes) = read_entries(&dir)?;
+        let entries = read_entries(&dir)?;
         let current = file.as_ref().and_then(|f| index_of(&entries, f)).unwrap_or(0);
         let index = build_index(&entries);
-        Ok(Self { dir, entries, index, sizes, current })
+        Ok(Self { dir, entries, index, current })
     }
 
     pub fn dir(&self) -> &Path {
@@ -150,10 +144,6 @@ impl Directory {
         self.current()
     }
 
-    pub fn size_at(&self, index: usize) -> Option<u64> {
-        self.sizes.get(index).copied().flatten()
-    }
-
     pub fn index_of_path(&self, path: &Path) -> Option<usize> {
         match self.index.get(path) {
             Some(index) => Some(*index),
@@ -171,19 +161,17 @@ impl Directory {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.current = 0;
+    }
+
     pub fn refresh(&mut self) -> io::Result<()> {
         let previous = self.current().map(Path::to_path_buf);
-        let mut known: HashMap<PathBuf, u64> =
-            self.entries.iter().zip(self.sizes.iter()).filter_map(|(path, size)| size.map(|size| (path.clone(), size))).collect();
-        let (entries, mut sizes) = read_entries(&self.dir)?;
-        for (path, size) in entries.iter().zip(sizes.iter_mut()) {
-            if let Some(previous) = known.remove(path) {
-                *size = Some(previous);
-            }
-        }
+        let entries = read_entries(&self.dir)?;
         self.index = build_index(&entries);
         self.entries = entries;
-        self.sizes = sizes;
         self.current = previous
             .as_deref()
             .and_then(|p| index_of(&self.entries, p))

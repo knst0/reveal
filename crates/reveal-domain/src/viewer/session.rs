@@ -178,8 +178,15 @@ impl Session {
         self.cache.forget(path);
     }
 
-    pub fn refresh_directory(&mut self) -> Option<PathBuf> {
-        if self.directory.refresh().is_ok() { self.directory.current().map(Path::to_path_buf) } else { None }
+    pub fn refresh_directory(&mut self) -> std::io::Result<Option<PathBuf>> {
+        self.directory.refresh()?;
+        self.cache.sync_to_directory(&self.directory);
+        Ok(self.directory.current().map(Path::to_path_buf))
+    }
+
+    pub fn clear_directory(&mut self) {
+        self.directory.clear();
+        self.cache.sync_to_directory(&self.directory);
     }
 
     pub fn navigate(&mut self, nav: Navigation) -> Option<PathBuf> {

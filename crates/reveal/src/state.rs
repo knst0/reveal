@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +28,8 @@ use crate::views::settings::SettingsWindow;
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub const REPREPARE_DEBOUNCE: Duration = Duration::from_millis(120);
 pub const QUICK_THUMB_INFLIGHT: usize = 8;
-pub const QUICK_PROBE_BATCH: usize = 24;
+pub const QUICK_PROBE_WORKERS: usize = 2;
+pub const QUICK_TEXTURE_LIMIT: usize = 192;
 pub const MAGNIFIER_LOGICAL: f32 = 138.0;
 pub const MAGNIFIER_RELATIVE: f32 = 8.0;
 pub const MAX_LOUPE_CELLS: u32 = 2048;
@@ -38,7 +39,7 @@ pub enum Wake {
     Scan(usize, u64, io::Result<Directory>),
     Thumb(u64, PathBuf, Result<(Arc<RenderImage>, Arc<Display>), String>),
     ThumbSkipped(u64, PathBuf),
-    Probes(u64, Vec<(PathBuf, Option<(u32, u32)>)>),
+    Probe(u64, PathBuf, Option<(u32, u32)>),
     Poll,
     Refresh,
 }
@@ -59,6 +60,13 @@ pub enum ThumbState {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct QuickLayoutAnchor {
+    pub index: usize,
+    pub content_y: f32,
+    pub scroll_y: f32,
+}
+
 #[derive(Default)]
 pub struct QuickSelectState {
     pub open: bool,
@@ -70,10 +78,13 @@ pub struct QuickSelectState {
     pub thumbs: HashMap<PathBuf, ThumbState>,
     pub textures: HashMap<PathBuf, Arc<RenderImage>>,
     pub thumb_displays: HashMap<PathBuf, Arc<Display>>,
-    pub thumb_order: Vec<PathBuf>,
+    pub texture_order: VecDeque<PathBuf>,
     pub thumb_priority: VecDeque<PathBuf>,
-    pub thumb_cursor: usize,
     pub scroll: gpui::ScrollHandle,
+    pub scroll_drag: Option<reveal_ui::ScrollDrag>,
+    pub auto_scroll: Option<reveal_ui::AutoScroll>,
+    pub auto_scroll_token: u64,
+    pub layout_anchor: Option<QuickLayoutAnchor>,
     pub columns: usize,
     pub tile_width: f32,
     pub viewport_height: f32,
@@ -202,12 +213,12 @@ pub struct RevealApp {
     pub(crate) color_picker: ColorPickerState,
     pub(crate) quick: QuickSelectState,
     pub(crate) quick_inflight: usize,
+    pub(crate) pending_quick_drops: Vec<Arc<RenderImage>>,
     pub(crate) thumb_pause: Arc<AtomicBool>,
     pub(crate) thumb_tx: crossbeam_channel::Sender<(u64, PathBuf)>,
+    pub(crate) probe_tx: crossbeam_channel::Sender<(u64, PathBuf)>,
     pub(crate) quick_generation: u64,
-    pub(crate) directory_probes: HashMap<PathBuf, (u32, u32)>,
-    pub(crate) probed_directory: Option<PathBuf>,
-    pub(crate) probed_entry_count: usize,
+    pub(crate) directory_probes: HashMap<PathBuf, Option<(u32, u32)>>,
     pub(crate) probe_generation: u64,
     pub(crate) update_notice: Option<UpdateNotice>,
     pub(crate) update_busy: bool,
@@ -227,6 +238,7 @@ impl RevealApp {
         let AppInit { config, bindings, viewer, cache, paths, decoders, catalog, tiling_session, initial_path } = init;
         let toolbar_visible = config.toolbar.visible(tiling_session);
         let (thumb_tx, thumb_rx) = crossbeam_channel::unbounded::<(u64, PathBuf)>();
+        let (probe_tx, probe_rx) = crossbeam_channel::unbounded::<(u64, PathBuf)>();
         let (wake_tx, wake_rx) = futures::channel::mpsc::unbounded::<Wake>();
         let mut app = Self {
             focus: cx.focus_handle(),
@@ -262,12 +274,12 @@ impl RevealApp {
             color_picker: ColorPickerState::default(),
             quick: QuickSelectState::default(),
             quick_inflight: 0,
+            pending_quick_drops: Vec::new(),
             thumb_pause: Arc::new(AtomicBool::new(true)),
             thumb_tx,
+            probe_tx,
             quick_generation: 0,
             directory_probes: HashMap::new(),
-            probed_directory: None,
-            probed_entry_count: 0,
             probe_generation: 0,
             update_notice: None,
             update_busy: false,
@@ -281,6 +293,7 @@ impl RevealApp {
         let smooth_scaling = app.config.smooth_scaling;
         app.pane_mut(0).set_antialias(smooth_scaling);
         app.start_ticker(wake_rx, wake_tx.clone(), cx);
+        app.start_probe_workers(probe_rx, wake_tx.clone());
         app.start_thumb_workers(thumb_rx, wake_tx, decoders);
         app.forward_loader(0);
         app.sync_scan_forwarder();
@@ -557,6 +570,21 @@ impl RevealApp {
         .detach();
     }
 
+    fn start_probe_workers(&self, rx: crossbeam_channel::Receiver<(u64, PathBuf)>, tx: futures::channel::mpsc::UnboundedSender<Wake>) {
+        for index in 0..QUICK_PROBE_WORKERS {
+            let rx = rx.clone();
+            let tx = tx.clone();
+            let _ = std::thread::Builder::new().name(format!("reveal-probe-{index}")).spawn(move || {
+                while let Ok((generation, path)) = rx.recv() {
+                    let dimensions = reveal_domain::decode::probe_dimensions(&path);
+                    if tx.unbounded_send(Wake::Probe(generation, path, dimensions)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
     fn start_thumb_workers(
         &self,
         rx: crossbeam_channel::Receiver<(u64, PathBuf)>,
@@ -641,7 +669,7 @@ impl RevealApp {
             Wake::Cache(pane, result) => self.pane_mut(pane.min(MAX_PANES - 1)).apply_load(result),
             Wake::Scan(pane, generation, result) => self.pane_mut(pane.min(MAX_PANES - 1)).apply_scan(generation, result),
             Wake::Thumb(generation, path, result) => {
-                if generation == self.quick_generation {
+                if generation == self.quick_generation && self.quick.open {
                     self.quick_inflight = self.quick_inflight.saturating_sub(1);
                     match result {
                         Ok((texture, display)) => {
@@ -649,7 +677,10 @@ impl RevealApp {
                             let height = display.height;
                             self.quick.textures.insert(path.clone(), texture);
                             self.quick.thumb_displays.insert(path.clone(), display);
-                            self.quick.thumbs.insert(path, ThumbState::Ready(width, height));
+                            self.quick.thumbs.insert(path.clone(), ThumbState::Ready(width, height));
+                            self.quick.texture_order.retain(|entry| entry != &path);
+                            self.quick.texture_order.push_back(path);
+                            self.evict_quick_textures();
                         }
                         Err(_) => {
                             self.quick.thumbs.insert(path, ThumbState::Failed);
@@ -662,7 +693,7 @@ impl RevealApp {
                 }
             }
             Wake::ThumbSkipped(generation, path) => {
-                if generation == self.quick_generation {
+                if generation == self.quick_generation && self.quick.open {
                     self.quick_inflight = self.quick_inflight.saturating_sub(1);
                     if matches!(self.quick.thumbs.get(&path), Some(ThumbState::Pending)) {
                         self.quick.thumbs.remove(&path);
@@ -673,13 +704,9 @@ impl RevealApp {
                     false
                 }
             }
-            Wake::Probes(generation, batch) => {
+            Wake::Probe(generation, path, dimensions) => {
                 if generation == self.probe_generation {
-                    for (path, dimensions) in batch {
-                        if let Some(dimensions) = dimensions {
-                            self.directory_probes.insert(path, dimensions);
-                        }
-                    }
+                    self.directory_probes.insert(path, dimensions);
                     self.quick.open && matches!(self.quick.phase, QuickPhase::Opening | QuickPhase::Open)
                 } else {
                     false
@@ -687,53 +714,104 @@ impl RevealApp {
             }
             Wake::Poll => {
                 let mut changed = self.sync_palette();
+                let mut directory_changed = false;
                 for pane in 0..self.existing_panes() {
+                    directory_changed |= self.pane_mut(pane).reload_if_directory_changed();
                     changed |= self.pane_mut(pane).reload_if_source_changed();
+                }
+                if directory_changed {
+                    if self.quick.open {
+                        self.sync_quick_directory();
+                    }
+                    changed = true;
                 }
                 changed
             }
             Wake::Refresh => false,
         };
-        self.sync_directory_probes();
         changed |= self.tick_panes();
         if changed {
             cx.notify();
         }
     }
 
-    pub(crate) fn sync_directory_probes(&mut self) {
-        let pane = self.active_pane();
-        let (entries, directory) = {
+    fn evict_quick_textures(&mut self) {
+        while self.quick.texture_order.len() > QUICK_TEXTURE_LIMIT {
+            let Some(oldest) = self.quick.texture_order.pop_front() else {
+                break;
+            };
+            if let Some(texture) = self.quick.textures.remove(&oldest) {
+                self.pending_quick_drops.push(texture);
+            }
+            self.quick.thumb_displays.remove(&oldest);
+            if matches!(self.quick.thumbs.get(&oldest), Some(ThumbState::Ready(_, _))) {
+                self.quick.thumbs.remove(&oldest);
+            }
+        }
+    }
+
+    fn sync_quick_directory(&mut self) -> bool {
+        let pane = self.quick.pane.min(self.panes.existing_count().saturating_sub(1));
+        let (directory, all) = {
             let viewer = self.pane(pane);
-            (viewer.directory_entries().to_vec(), viewer.directory_path().to_path_buf())
+            (viewer.directory_path().to_path_buf(), viewer.directory_entries().to_vec())
         };
-        if entries.is_empty() {
-            return;
+        if self.quick.directory.as_deref() == Some(directory.as_path()) && self.quick.all == all {
+            return false;
         }
-        if self.probed_directory.as_deref() == Some(directory.as_path()) && self.probed_entry_count == entries.len() {
-            return;
-        }
-        let Some(tx) = self.wake.clone() else {
-            return;
-        };
-        self.probed_directory = Some(directory);
-        self.probed_entry_count = entries.len();
-        self.probe_generation = self.probe_generation.wrapping_add(1);
-        let generation = self.probe_generation;
-        self.directory_probes.clear();
-        std::thread::spawn(move || {
-            let mut batch = Vec::with_capacity(QUICK_PROBE_BATCH);
-            for path in entries {
-                let dimensions = reveal_domain::decode::probe_dimensions(&path);
-                batch.push((path, dimensions));
-                if batch.len() >= QUICK_PROBE_BATCH && tx.unbounded_send(Wake::Probes(generation, std::mem::take(&mut batch))).is_err() {
-                    return;
+        let selected_path = self.quick.all.get(self.quick.selected).cloned();
+        let selected = selected_path
+            .as_ref()
+            .and_then(|path| all.iter().position(|candidate| candidate == path))
+            .unwrap_or_else(|| self.quick.selected.min(all.len().saturating_sub(1)));
+        let same_directory = self.quick.directory.as_deref() == Some(directory.as_path());
+        self.quick.directory = Some(directory);
+        self.quick.all = all;
+        if same_directory {
+            let keep: HashSet<PathBuf> = self.quick.all.iter().cloned().collect();
+            self.quick.thumbs.retain(|path, _| keep.contains(path));
+            self.quick.thumb_displays.retain(|path, _| keep.contains(path));
+            let mut removed = Vec::new();
+            self.quick.textures.retain(|path, texture| {
+                if keep.contains(path) {
+                    true
+                } else {
+                    removed.push(Arc::clone(texture));
+                    false
                 }
+            });
+            self.pending_quick_drops.extend(removed);
+            self.quick.thumb_priority.retain(|path| keep.contains(path));
+            self.quick.texture_order.retain(|path| keep.contains(path));
+            self.directory_probes.retain(|path, _| keep.contains(path));
+        } else {
+            self.quick_generation = self.quick_generation.wrapping_add(1);
+            self.quick_inflight = 0;
+            self.quick.thumbs.clear();
+            self.quick.thumb_displays.clear();
+            self.pending_quick_drops.extend(self.quick.textures.drain().map(|(_, texture)| texture));
+            self.quick.thumb_priority.clear();
+            self.quick.texture_order.clear();
+            self.quick.scroll = gpui::ScrollHandle::new();
+            self.quick.scroll_drag = None;
+            self.quick.auto_scroll = None;
+            self.quick.auto_scroll_token = self.quick.auto_scroll_token.wrapping_add(1);
+            self.probe_generation = self.probe_generation.wrapping_add(1);
+            self.directory_probes.clear();
+        }
+        self.quick.selected = selected;
+        true
+    }
+
+    pub(crate) fn request_quick_probes_for(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            if self.directory_probes.contains_key(path) || matches!(self.quick.thumbs.get(path), Some(ThumbState::Ready(_, _))) {
+                continue;
             }
-            if !batch.is_empty() {
-                let _ = tx.unbounded_send(Wake::Probes(generation, batch));
+            if self.probe_tx.send((self.probe_generation, path.clone())).is_ok() {
+                self.directory_probes.insert(path.clone(), None);
             }
-        });
+        }
     }
 
     pub fn request_quick_thumbs(&mut self) {
@@ -741,25 +819,12 @@ impl RevealApp {
             return;
         }
         while self.quick_inflight < QUICK_THUMB_INFLIGHT {
-            let path = loop {
-                if let Some(path) = self.quick.thumb_priority.pop_front() {
-                    if !self.quick.thumbs.contains_key(&path) {
-                        break Some(path);
-                    }
-                    continue;
-                }
-                if self.quick.thumb_cursor >= self.quick.thumb_order.len() {
-                    break None;
-                }
-                let path = self.quick.thumb_order[self.quick.thumb_cursor].clone();
-                self.quick.thumb_cursor += 1;
-                if !self.quick.thumbs.contains_key(&path) {
-                    break Some(path);
-                }
-            };
-            let Some(path) = path else {
+            let Some(path) = self.quick.thumb_priority.pop_front() else {
                 break;
             };
+            if self.quick.thumbs.contains_key(&path) {
+                continue;
+            }
             self.quick.thumbs.insert(path.clone(), ThumbState::Pending);
             if self.thumb_tx.send((self.quick_generation, path.clone())).is_ok() {
                 self.quick_inflight += 1;
@@ -773,8 +838,9 @@ impl RevealApp {
         if !self.quick.open {
             return;
         }
+        self.quick.thumb_priority.clear();
         for path in paths {
-            if !self.quick.thumbs.contains_key(path) && !self.quick.thumb_priority.contains(path) {
+            if !self.quick.thumbs.contains_key(path) {
                 self.quick.thumb_priority.push_back(path.clone());
             }
         }

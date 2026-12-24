@@ -45,8 +45,7 @@ pub fn traffic_light_reserve() -> Option<Div> {
 
 pub fn header(p: Palette, title: String, window: &Window) -> Div {
     ui::bar(p)
-        .children(traffic_light_reserve())
-        .child(drag_region().flex().items_center().child(title))
+        .child(ui::bar_content().children(traffic_light_reserve()).child(drag_region().flex().items_center().child(title)))
         .children(window_controls(p, window))
 }
 
@@ -86,7 +85,7 @@ pub fn window_controls(p: Palette, window: &Window) -> Option<Div> {
             .ml_2()
             .h_full()
             .flex()
-            .items_stretch()
+            .flex_shrink_0()
             .children(controls.minimize.then(|| {
                 control_button("wc-minimize", Icon::CaptionMinimize, p, false).window_control_area(WindowControlArea::Min).on_click(
                     |_e, window, _cx| {
@@ -114,7 +113,7 @@ fn control_button(id: &'static str, kind: Icon, p: Palette, danger: bool) -> gpu
     div()
         .id(id)
         .w(rem(CAPTION_BUTTON_WIDTH))
-        .h(rem(CAPTION_BUTTON_WIDTH))
+        .h_full()
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -151,14 +150,17 @@ const RESIZE_EDGES: [(ResizeEdge, Placement); 8] = [
 impl RevealApp {
     pub(crate) fn render_toolbar(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui::bar(p)
-            .children(traffic_light_reserve())
-            .child(self.toolbar_button("tb-prev", Icon::ArrowLeft, Action::ImgPrev, false, p, cx))
-            .child(self.toolbar_button("tb-next", Icon::ArrowRight, Action::ImgNext, false, p, cx))
-            .child(drag_region())
-            .child(self.toolbar_button("tb-bento", Icon::Bento, Action::QuickSelect, self.quick.open, p, cx))
-            .child(self.toolbar_button("tb-magnifier", Icon::Magnifier, Action::ToggleMagnifier, self.magnifier.enabled, p, cx))
-            .child(self.toolbar_button("tb-color", Icon::Pipette, Action::ToggleColorPicker, self.color_picker.enabled, p, cx))
-            .child(self.toolbar_button("tb-settings", Icon::Settings, Action::Settings, self.settings_window.is_some(), p, cx))
+            .child(
+                ui::bar_content()
+                    .children(traffic_light_reserve())
+                    .child(self.toolbar_button("tb-prev", Icon::ArrowLeft, Action::ImgPrev, false, p, cx))
+                    .child(self.toolbar_button("tb-next", Icon::ArrowRight, Action::ImgNext, false, p, cx))
+                    .child(drag_region())
+                    .child(self.toolbar_button("tb-bento", Icon::Bento, Action::QuickSelect, self.quick.open, p, cx))
+                    .child(self.toolbar_button("tb-magnifier", Icon::Magnifier, Action::ToggleMagnifier, self.magnifier.enabled, p, cx))
+                    .child(self.toolbar_button("tb-color", Icon::Pipette, Action::ToggleColorPicker, self.color_picker.enabled, p, cx))
+                    .child(self.toolbar_button("tb-settings", Icon::Settings, Action::Settings, self.settings_window.is_some(), p, cx)),
+            )
             .children(window_controls(p, window))
     }
 

@@ -25,6 +25,7 @@ The release workflow derives the version from them: `Breaking` or `Removed` bump
 
 ### Fixed
 
+- Reveal in folder selects the current image in Explorer and Finder.
 - Pinch-to-zoom now works on trackpads.
 - Fix closing the window on macOS: reopening Reveal from the Dock or Applications now restores the main window, and opening images from Finder while the window is closed creates it again.
 

@@ -6,7 +6,7 @@ pub use session::{ScanOutcome, Session, ViewerStatus};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use super::cache::{LoadOutcome, LoadResult};
 use super::color::RgbaColor;
@@ -23,6 +23,12 @@ pub struct Viewer {
     pub presentation: Presentation,
     pub session: Session,
     watch: Option<SourceWatch>,
+    directory_watch: Option<DirectoryWatch>,
+}
+
+struct DirectoryWatch {
+    path: PathBuf,
+    modified: Option<SystemTime>,
 }
 
 struct SourceWatch {
@@ -39,6 +45,7 @@ impl Viewer {
             presentation: Presentation::new(),
             session: Session::new(decoders),
             watch: None,
+            directory_watch: None,
         }
     }
 
@@ -225,6 +232,7 @@ impl Viewer {
     pub fn open(&mut self, path: &Path) {
         self.presentation.clear_current();
         self.playback.forget_paused();
+        self.directory_watch = None;
         if let Some(target) = self.session.begin_scan(path) {
             self.show(&target);
         }
@@ -285,6 +293,7 @@ impl Viewer {
             self.show(&first);
         }
         self.session.prefetch();
+        self.directory_watch = None;
         true
     }
 
@@ -577,9 +586,50 @@ impl Viewer {
     pub fn file_removed(&mut self, path: &Path) {
         self.session.forget(path);
         match self.session.refresh_directory() {
-            Some(next) => self.show(&next),
-            None => self.presentation.clear_current(),
+            Ok(Some(next)) => self.show(&next),
+            Ok(None) | Err(_) => self.presentation.clear_current(),
         }
+    }
+
+    pub fn reload_if_directory_changed(&mut self) -> bool {
+        let dir = self.session.directory.dir().to_path_buf();
+        if dir.as_os_str().is_empty() {
+            self.directory_watch = None;
+            return false;
+        }
+        let modified = std::fs::metadata(&dir).ok().and_then(|meta| meta.modified().ok());
+        match self.directory_watch.as_mut() {
+            Some(watch) if watch.path == dir => {
+                if watch.modified == modified {
+                    return false;
+                }
+                watch.modified = modified;
+            }
+            _ => {
+                self.directory_watch = Some(DirectoryWatch { path: dir, modified });
+                return false;
+            }
+        }
+        let current = self.presentation.current_file().map(Path::to_path_buf);
+        match self.session.refresh_directory() {
+            Ok(next) => {
+                if current.is_some() && self.session.directory.current().is_none_or(|entry| Some(entry) != current.as_deref()) {
+                    match next {
+                        Some(next) => self.show(&next),
+                        None => self.presentation.clear_current(),
+                    }
+                }
+            }
+            Err(error) => {
+                self.session.clear_directory();
+                if let Some(path) = current.as_deref() {
+                    self.session.forget(path);
+                }
+                self.presentation.clear_current();
+                self.session.set_status(Some(ViewerStatus::DirectoryReadFailed(error.to_string())));
+            }
+        }
+        true
     }
 
     pub fn content_key(&self) -> Option<(usize, usize)> {

@@ -55,35 +55,7 @@ cargo binstall --git https://github.com/knst0/reveal reveal
 
 ## Build from source
 
-Install [Rust](https://rustup.rs/); the toolchain version is pinned in `rust-toolchain.toml`.
-
-On Linux, install the required system libraries (Debian/Ubuntu):
-
-```shell
-sudo apt-get update
-sudo apt-get install -y \
-  build-essential pkg-config \
-  libxkbcommon-dev libxkbcommon-x11-dev \
-  libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-  libwayland-dev libasound2-dev libfontconfig-dev libgtk-3-dev libssl-dev \
-  fonts-dejavu-core
-```
-
-On macOS, install the Xcode Command Line Tools. On Windows, use the MSVC Rust toolchain and Visual Studio Build Tools.
-
-Clone the repository and build the release binary:
-
-```shell
-git clone https://github.com/knst0/reveal.git
-cd reveal
-cargo build --release --locked -p reveal --bin reveal
-```
-
-The binary is written to `target/release/reveal` (`reveal.exe` on Windows). To run it directly:
-
-```shell
-cargo run --release --locked -p reveal --bin reveal
-```
+See [BUILD.md](BUILD.md) for platform-specific build instructions.
 
 ## License
 

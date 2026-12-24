@@ -185,12 +185,7 @@ impl DecoderSet {
     }
 }
 
-pub fn exif_orientation(bytes: &[u8]) -> Orientation {
-    let mut cursor = std::io::Cursor::new(bytes);
-    let reader = exif::Reader::new();
-    let Ok(exif) = reader.read_from_container(&mut cursor) else {
-        return Orientation::Normal;
-    };
+fn orientation_from_exif(exif: &exif::Exif) -> Orientation {
     let Some(field) = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY) else {
         return Orientation::Normal;
     };
@@ -204,6 +199,23 @@ pub fn exif_orientation(bytes: &[u8]) -> Orientation {
         Some(8) => Orientation::Rotate270,
         _ => Orientation::Normal,
     }
+}
+
+pub fn exif_orientation(bytes: &[u8]) -> Orientation {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let reader = exif::Reader::new();
+    let Ok(exif) = reader.read_from_container(&mut cursor) else {
+        return Orientation::Normal;
+    };
+    orientation_from_exif(&exif)
+}
+
+pub(crate) fn exif_orientation_raw(data: Vec<u8>) -> Orientation {
+    let reader = exif::Reader::new();
+    let Ok(exif) = reader.read_raw(data) else {
+        return Orientation::Normal;
+    };
+    orientation_from_exif(&exif)
 }
 
 const PROBE_READ_LIMIT: u64 = 512 * 1024;

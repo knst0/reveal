@@ -17,6 +17,57 @@ use reveal_ui::color;
 use crate::state::RevealApp;
 use chrome::resize_handles;
 
+pub(crate) fn attach_external_drop(element: gpui::Div, cx: &mut Context<RevealApp>) -> gpui::Div {
+    element
+        .can_drop(|dragged, _window, _cx| {
+            dragged
+                .downcast_ref::<ExternalPaths>()
+                .is_some_and(|paths| paths.paths().iter().any(|path| path.is_dir() || DecoderSet::is_supported(path)))
+        })
+        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            this.open_dropped_paths(paths.paths(), window, cx);
+        }))
+        .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, _window, cx| {
+            let hovering = event.bounds.contains(&event.event.position)
+                && event.drag(cx).paths().iter().any(|path| path.is_dir() || DecoderSet::is_supported(path));
+            let point = this.to_image_area(event.event.position);
+            let retargeted = hovering && this.hover_pane(point);
+            if this.drop_hover != hovering || retargeted {
+                this.drop_hover = hovering;
+                cx.notify();
+            }
+        }))
+}
+
+pub(crate) fn attach_quick_pointer(element: gpui::Div, cx: &mut Context<RevealApp>) -> gpui::Div {
+    element
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                if this.stop_quick_auto_scroll() {
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                this.handle_quick_middle_down(event, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
+                this.quick.scroll_drag = None;
+            }),
+        )
+        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+            if this.handle_quick_pointer_move(event) {
+                cx.notify();
+            }
+        }))
+}
+
 impl RevealApp {
     pub(crate) fn open_external_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
         if self.quick.open {
@@ -83,7 +134,7 @@ impl Render for RevealApp {
         }
         let p = self.palette();
         let context_menu = self.context_menu;
-        div()
+        let root = div()
             .size_full()
             .relative()
             .flex()
@@ -91,31 +142,24 @@ impl Render for RevealApp {
             .bg(color(p.background))
             .text_color(color(p.text))
             .track_focus(&self.focus)
-            .can_drop(|dragged, _window, _cx| {
-                dragged
-                    .downcast_ref::<ExternalPaths>()
-                    .is_some_and(|paths| paths.paths().iter().any(|path| path.is_dir() || DecoderSet::is_supported(path)))
-            })
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.open_dropped_paths(paths.paths(), window, cx);
-            }))
-            .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, _window, cx| {
-                let hovering = event.bounds.contains(&event.event.position)
-                    && event.drag(cx).paths().iter().any(|path| path.is_dir() || DecoderSet::is_supported(path));
-                let point = this.to_image_area(event.event.position);
-                let retargeted = hovering && this.hover_pane(point);
-                if this.drop_hover != hovering || retargeted {
-                    this.drop_hover = hovering;
-                    cx.notify();
-                }
-            }))
             .on_key_down(cx.listener(|this, event, window, cx| this.on_key(event, window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                    if this.stop_quick_auto_scroll() {
+                        cx.notify();
+                    }
                     if this.context_menu.take().is_some() || this.canvas_menu.take().is_some() || this.zoom_menu_open {
                         this.zoom_menu_open = false;
                         cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    if this.quick.open {
+                        this.handle_quick_middle_down(event, cx);
                     }
                 }),
             )
@@ -134,14 +178,14 @@ impl Render for RevealApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
+                    this.quick.scroll_drag = None;
                     this.drag_from = None;
                     this.panes.end_split_drag();
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
                 if this.quick.open {
-                    if this.quick.keyboard_nav {
-                        this.quick.keyboard_nav = false;
+                    if this.handle_quick_pointer_move(event) {
                         cx.notify();
                     }
                     return;
@@ -216,7 +260,8 @@ impl Render for RevealApp {
             .children(context_menu.map(|at| self.render_context_menu(at, p, cx)))
             .children(self.canvas_menu.map(|at| self.render_canvas_menu(at, p, cx)))
             .children(self.drop_hover.then(|| self.render_drop_overlay(p)))
-            .children(resize_handles(window))
+            .children(resize_handles(window));
+        attach_external_drop(root, cx)
     }
 }
 

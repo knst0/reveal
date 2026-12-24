@@ -85,7 +85,7 @@ fn map_image_error(error: ukiyo::image::Error) -> DecodeError {
     DecodeError::Decode(error.to_string())
 }
 
-fn expand_contiguous(bytes: Vec<u8>, channels: usize, width: u32, height: u32) -> Result<DecodedImage, DecodeError> {
+fn expand_contiguous(mut bytes: Vec<u8>, channels: usize, width: u32, height: u32) -> Result<DecodedImage, DecodeError> {
     if channels == 4 {
         return Ok(DecodedImage { width, height, rgba: bytes });
     }
@@ -98,30 +98,33 @@ fn expand_contiguous(bytes: Vec<u8>, channels: usize, width: u32, height: u32) -
         return Err(DecodeError::Decode("image byte length does not match dimensions".into()));
     }
     let needed = pixels.saturating_mul(4);
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(needed).map_err(|_| DecodeError::Decode("image allocation failed".into()))?;
-    // SAFETY: `needed` bytes are reserved, and every four-byte destination pixel is written below.
-    unsafe { rgba.set_len(needed) };
-    let (dst, _) = rgba.as_chunks_mut::<4>();
-    match channels {
-        1 => {
-            for (dst_px, &gray) in dst.iter_mut().zip(bytes.iter()) {
-                *dst_px = [gray, gray, gray, 255];
+    bytes.try_reserve_exact(needed.saturating_sub(bytes.len())).map_err(|_| DecodeError::Decode("image allocation failed".into()))?;
+    // SAFETY: `needed` bytes are reserved and each reverse pass reads source bytes before overwriting them,
+    // then writes every byte in the extended region.
+    unsafe { bytes.set_len(needed) };
+    for index in (0..pixels).rev() {
+        let dst = index * 4;
+        match channels {
+            1 => {
+                let gray = bytes[index];
+                bytes[dst..dst + 4].copy_from_slice(&[gray, gray, gray, 255]);
+            }
+            2 => {
+                let src = index * 2;
+                let gray = bytes[src];
+                let alpha = bytes[src + 1];
+                bytes[dst..dst + 4].copy_from_slice(&[gray, gray, gray, alpha]);
+            }
+            _ => {
+                let src = index * 3;
+                let red = bytes[src];
+                let green = bytes[src + 1];
+                let blue = bytes[src + 2];
+                bytes[dst..dst + 4].copy_from_slice(&[red, green, blue, 255]);
             }
         }
-        2 => {
-            for (dst_px, pixel) in dst.iter_mut().zip(bytes.as_chunks::<2>().0) {
-                *dst_px = [pixel[0], pixel[0], pixel[0], pixel[1]];
-            }
-        }
-        3 => {
-            for (dst_px, pixel) in dst.iter_mut().zip(bytes.as_chunks::<3>().0) {
-                *dst_px = [pixel[0], pixel[1], pixel[2], 255];
-            }
-        }
-        _ => return Err(DecodeError::Decode(format!("unsupported channel count {channels}"))),
     }
-    Ok(DecodedImage { width, height, rgba })
+    Ok(DecodedImage { width, height, rgba: bytes })
 }
 
 fn expand_view(view: &ImageView<'_>, channels: usize) -> Result<Vec<u8>, DecodeError> {

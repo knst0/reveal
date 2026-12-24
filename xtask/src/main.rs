@@ -29,6 +29,12 @@ const ICNS_TYPES: &[(&[u8; 4], u32)] = &[
 #[cfg(feature = "icons")]
 const ICO_SIZES: &[u32] = &[16, 32, 48, 64, 128, 256];
 
+#[cfg(feature = "icons")]
+const MACOS_ICON_SCALE: f32 = 0.824;
+
+#[cfg(feature = "icons")]
+const WINDOWS_ICON_RIM: &str = " stroke=\"url(#gRim)\" stroke-width=\"20\"";
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match run(&args) {
@@ -142,20 +148,27 @@ fn quoted(value: &str) -> String {
 fn generate_icons() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("xtask has no workspace root")?;
     let assets = root.join("assets/icons/app");
-    let svg = fs::read(assets.join("reveal.svg"))?;
-    let tree = usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    write_icns(&tree, &assets.join("reveal.icns"))?;
-    write_ico(&tree, &assets.join("reveal.ico"))?;
-    fs::write(assets.join("reveal.png"), render_png(&tree, 512)?)?;
+    let svg = fs::read_to_string(assets.join("reveal.svg"))?;
+    let mac_tree = parse_icon(&svg)?;
+    let windows_tree = parse_icon(&svg.replace(WINDOWS_ICON_RIM, ""))?;
+    write_icns(&mac_tree, &assets.join("reveal.icns"))?;
+    write_ico(&windows_tree, &assets.join("reveal.ico"))?;
+    fs::write(assets.join("reveal.png"), render_png(&mac_tree, 512, MACOS_ICON_SCALE)?)?;
     Ok(())
 }
 
 #[cfg(feature = "icons")]
-fn render_png(tree: &usvg::Tree, size: u32) -> Result<Vec<u8>, Box<dyn Error>> {
+fn parse_icon(svg: &str) -> Result<usvg::Tree, Box<dyn Error>> {
+    usvg::Tree::from_data(svg.as_bytes(), &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(|error| io::Error::other(error.to_string()).into())
+}
+
+#[cfg(feature = "icons")]
+fn render_png(tree: &usvg::Tree, size: u32, scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).ok_or_else(|| io::Error::other("invalid icon size"))?;
-    let scale = size as f32 / tree.size().width();
-    resvg::render(tree, usvg::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    let render_scale = size as f32 / tree.size().width() * scale;
+    let offset = (size as f32 - tree.size().width() * render_scale) / 2.0;
+    resvg::render(tree, usvg::Transform::from_row(render_scale, 0.0, 0.0, render_scale, offset, offset), &mut pixmap.as_mut());
     pixmap.encode_png().map_err(|error| io::Error::other(error.to_string()).into())
 }
 
@@ -163,7 +176,7 @@ fn render_png(tree: &usvg::Tree, size: u32) -> Result<Vec<u8>, Box<dyn Error>> {
 fn write_icns(tree: &usvg::Tree, path: &Path) -> Result<(), Box<dyn Error>> {
     let mut body = Vec::new();
     for (kind, size) in ICNS_TYPES {
-        let png = render_png(tree, *size)?;
+        let png = render_png(tree, *size, MACOS_ICON_SCALE)?;
         body.extend_from_slice(*kind);
         let length = u32::try_from(png.len() + 8).map_err(|error| io::Error::other(error.to_string()))?;
         body.extend_from_slice(&length.to_be_bytes());
@@ -183,7 +196,7 @@ fn write_ico(tree: &usvg::Tree, path: &Path) -> Result<(), Box<dyn Error>> {
     let frames = ICO_SIZES
         .iter()
         .map(|size| {
-            let png = render_png(tree, *size)?;
+            let png = render_png(tree, *size, 1.0)?;
             IcoFrame::with_encoded(png, *size, *size, ExtendedColorType::Rgba8).map_err(|error| io::Error::other(error.to_string()).into())
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
