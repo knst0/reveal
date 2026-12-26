@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use ukiyo::image::{Dtype, Image, ImageView};
@@ -8,7 +8,8 @@ use ukiyo::{
     decode_animation_as_with_options, decode_as, probe_animation_as, probe_as,
 };
 
-use super::{DecodeError, DecodeRequest, Decoded, DecodedImage, Frame, MAX_ANIMATION_BYTES, Orientation, has_extension};
+use super::{DecodeError, DecodeOutput, DecodeRequest, Decoded, DecodedImage, Frame, MAX_ANIMATION_BYTES, Orientation, has_extension};
+use crate::tiles::{TileFormat, TiledImage};
 
 pub struct UkiyoDecoder;
 
@@ -86,16 +87,16 @@ fn map_image_error(error: ukiyo::image::Error) -> DecodeError {
 }
 
 fn expand_contiguous(mut bytes: Vec<u8>, channels: usize, width: u32, height: u32) -> Result<DecodedImage, DecodeError> {
-    if channels == 4 {
-        return Ok(DecodedImage { width, height, rgba: bytes });
-    }
-    if !matches!(channels, 1..=3) {
+    if !(1..=4).contains(&channels) {
         return Err(DecodeError::Decode(format!("unsupported channel count {channels}")));
     }
     let pixels = (width as usize).checked_mul(height as usize).ok_or_else(|| DecodeError::Decode("image dimensions overflow".into()))?;
     let expected = pixels.checked_mul(channels).ok_or_else(|| DecodeError::Decode("image dimensions overflow".into()))?;
     if bytes.len() != expected {
         return Err(DecodeError::Decode("image byte length does not match dimensions".into()));
+    }
+    if matches!(channels, 3 | 4) {
+        return Ok(DecodedImage::new(bytes, width, height, channels as u8));
     }
     let needed = pixels.saturating_mul(4);
     bytes.try_reserve_exact(needed.saturating_sub(bytes.len())).map_err(|_| DecodeError::Decode("image allocation failed".into()))?;
@@ -109,61 +110,35 @@ fn expand_contiguous(mut bytes: Vec<u8>, channels: usize, width: u32, height: u3
                 let gray = bytes[index];
                 bytes[dst..dst + 4].copy_from_slice(&[gray, gray, gray, 255]);
             }
-            2 => {
+            _ => {
                 let src = index * 2;
                 let gray = bytes[src];
                 let alpha = bytes[src + 1];
                 bytes[dst..dst + 4].copy_from_slice(&[gray, gray, gray, alpha]);
             }
-            _ => {
-                let src = index * 3;
-                let red = bytes[src];
-                let green = bytes[src + 1];
-                let blue = bytes[src + 2];
-                bytes[dst..dst + 4].copy_from_slice(&[red, green, blue, 255]);
-            }
         }
     }
-    Ok(DecodedImage { width, height, rgba: bytes })
+    Ok(DecodedImage::new(bytes, width, height, 4))
 }
 
-fn expand_view(view: &ImageView<'_>, channels: usize) -> Result<Vec<u8>, DecodeError> {
+fn contiguous_view(view: &ImageView<'_>, channels: usize) -> Result<Vec<u8>, DecodeError> {
     let plane = view.plane::<u8>().map_err(map_image_error)?;
     let width = view.width() as usize;
     let pixels = width.checked_mul(view.height() as usize).ok_or_else(|| DecodeError::Decode("image dimensions overflow".into()))?;
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(pixels.saturating_mul(4)).map_err(|_| DecodeError::Decode("image allocation failed".into()))?;
-    rgba.resize(pixels.saturating_mul(4), 0);
-    let (dst, _) = rgba.as_chunks_mut::<4>();
-    for (row_index, row) in plane.rows().enumerate() {
-        let start = row_index * width;
-        let dst_row =
-            dst.get_mut(start..start + width).ok_or_else(|| DecodeError::Decode("image plane has more rows than expected".into()))?;
-        match channels {
-            1 => {
-                for (dst_px, &gray) in dst_row.iter_mut().zip(row) {
-                    *dst_px = [gray, gray, gray, 255];
-                }
-            }
-            2 => {
-                for (dst_px, pixel) in dst_row.iter_mut().zip(row.as_chunks::<2>().0) {
-                    *dst_px = [pixel[0], pixel[0], pixel[0], pixel[1]];
-                }
-            }
-            3 => {
-                for (dst_px, pixel) in dst_row.iter_mut().zip(row.as_chunks::<3>().0) {
-                    *dst_px = [pixel[0], pixel[1], pixel[2], 255];
-                }
-            }
-            4 => {
-                for (dst_px, pixel) in dst_row.iter_mut().zip(row.as_chunks::<4>().0) {
-                    *dst_px = *pixel;
-                }
-            }
-            _ => return Err(DecodeError::Decode(format!("unsupported channel count {channels}"))),
-        }
+    let total = pixels.checked_mul(channels).ok_or_else(|| DecodeError::Decode("image dimensions overflow".into()))?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(total).map_err(|_| DecodeError::Decode("image allocation failed".into()))?;
+    let row_len = width.checked_mul(channels).ok_or_else(|| DecodeError::Decode("image dimensions overflow".into()))?;
+    for row in plane.rows() {
+        let row = row.get(..row_len).ok_or_else(|| DecodeError::Decode("image plane row is shorter than expected".into()))?;
+        bytes.extend_from_slice(row);
     }
-    Ok(rgba)
+    Ok(bytes)
+}
+
+fn view_to_decoded(view: &ImageView<'_>, channels: usize) -> Result<DecodedImage, DecodeError> {
+    let bytes = contiguous_view(view, channels)?;
+    expand_contiguous(bytes, channels, view.width(), view.height())
 }
 
 fn channels_of(image: &Image) -> Result<usize, DecodeError> {
@@ -181,8 +156,7 @@ fn u8_to_decoded_image(image: Image) -> Result<DecodedImage, DecodeError> {
         let bytes = image.into_contiguous_bytes().ok_or_else(|| DecodeError::Decode("image is not contiguous u8 data".into()))?;
         return expand_contiguous(bytes, channels, width, height);
     }
-    let rgba = expand_view(&image.as_view(), channels)?;
-    Ok(DecodedImage { width, height, rgba })
+    view_to_decoded(&image.as_view(), channels)
 }
 
 fn to_decoded_image(image: Image) -> Result<DecodedImage, DecodeError> {
@@ -199,11 +173,11 @@ fn to_decoded_image_ref(image: &Image) -> Result<DecodedImage, DecodeError> {
     let converted = if image.dtype() == Dtype::U8 { None } else { Some(image.to_dtype(Dtype::U8).map_err(map_image_error)?) };
     let source = converted.as_ref().unwrap_or(image);
     let view = source.as_view();
-    let rgba = match source.channels() {
-        4 => view.contiguous_bytes().map_or_else(|| expand_view(&view, channels), |bytes| Ok(bytes.to_vec()))?,
-        _ => expand_view(&view, channels)?,
+    let bytes = match view.contiguous_bytes() {
+        Some(bytes) => bytes.to_vec(),
+        None => contiguous_view(&view, channels)?,
     };
-    Ok(DecodedImage { width: source.width(), height: source.height(), rgba })
+    expand_contiguous(bytes, channels, source.width(), source.height())
 }
 
 fn animation_byte_limit(info: &ukiyo::AnimationInfo) -> usize {
@@ -261,6 +235,50 @@ impl UkiyoDecoder {
 
     pub fn probe(&self, req: &DecodeRequest<'_>) -> bool {
         request_format(req).is_some()
+    }
+
+    pub fn preview(&self, req: &DecodeRequest<'_>) -> Option<DecodeOutput> {
+        let format = request_format(req)?;
+        if !matches!(format, UkiyoFormat::Png | UkiyoFormat::Jpeg) {
+            return None;
+        }
+        if req.target_width == 0 || req.target_height == 0 {
+            return None;
+        }
+        let orientation = super::exif_orientation(req.bytes);
+        let physical = if orientation.swaps_axes() { (req.target_height, req.target_width) } else { (req.target_width, req.target_height) };
+        let info = probe_as(req.bytes, format).ok()?;
+        let fit = (physical.0 as f32 / info.width.max(1) as f32).min(physical.1 as f32 / info.height.max(1) as f32).min(1.0);
+        let target = ((info.width as f32 * fit).round().max(1.0) as u32, (info.height as f32 * fit).round().max(1.0) as u32);
+        match format {
+            UkiyoFormat::Png => {
+                if !super::preview::eligible_png(info.width, info.height, target) {
+                    return None;
+                }
+                let image = super::preview::png(req.bytes, target.0, target.1)?;
+                if image.width >= info.width && image.height >= info.height {
+                    return None;
+                }
+                let tiled = Arc::new(TiledImage::new(req.path.to_path_buf(), TileFormat::Png, info.width, info.height, orientation));
+                Some(DecodeOutput::preview(image, orientation, (info.width, info.height), Some(tiled)))
+            }
+            UkiyoFormat::Jpeg => {
+                if !super::preview::eligible_jpeg(info.width, info.height, target) {
+                    return None;
+                }
+                let request_width = target.0.min(info.width / 2).max(1);
+                let request_height = target.1.min(info.height / 2).max(1);
+                let width = request_width.min(u32::from(u16::MAX)) as u16;
+                let height = request_height.min(u32::from(u16::MAX)) as u16;
+                let image = super::preview::jpeg(req.bytes, width, height)?;
+                if image.width >= info.width && image.height >= info.height {
+                    return None;
+                }
+                let tiled = Arc::new(TiledImage::new(req.path.to_path_buf(), TileFormat::Jpeg, info.width, info.height, orientation));
+                Some(DecodeOutput::preview(image, orientation, (info.width, info.height), Some(tiled)))
+            }
+            _ => None,
+        }
     }
 
     pub fn decode(&self, req: &DecodeRequest<'_>) -> Result<Decoded, DecodeError> {

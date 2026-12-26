@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::super::decode::{Decoded, DecoderSet};
 use super::super::directory::Directory;
 use super::super::geometry::RenderConfig;
+use super::super::tiles::TileRequest;
 use super::{
     CacheStore, CachedImage, DEFAULT_CAPACITY_BYTES, DisplayCache, LoadOutcome, LoadPayload, Loader, Priority, RequestId, TaskKind,
 };
@@ -24,6 +25,7 @@ pub struct ImageCache {
     loader: Arc<Loader>,
     inflight: Vec<Inflight>,
     display_requests: HashMap<PathBuf, RequestId>,
+    detail_requests: HashMap<PathBuf, (RequestId, TileRequest)>,
     render: RenderConfig,
     current: usize,
     last_index: Option<usize>,
@@ -38,6 +40,7 @@ impl ImageCache {
             loader: Arc::new(Loader::new(threads, decoders, render)),
             inflight: Vec::new(),
             display_requests: HashMap::new(),
+            detail_requests: HashMap::new(),
             render,
             current: 0,
             last_index: None,
@@ -133,6 +136,27 @@ impl ImageCache {
         self.display_requests.insert(path.to_path_buf(), id);
     }
 
+    pub fn request_detail(&mut self, path: &Path, request: TileRequest) {
+        let Some(entry) = self.store.get(path) else {
+            return;
+        };
+        let Some(tiled) = entry.output.tiled.clone() else {
+            return;
+        };
+        if let Some((id, existing)) = self.detail_requests.get(path) {
+            if *existing == request {
+                return;
+            }
+            let old = *id;
+            self.loader.cancel(old);
+            self.inflight.retain(|entry| entry.id != old);
+        }
+        let index = self.store.index_of(path).unwrap_or(self.current);
+        let id = self.loader.request_detail(path.to_path_buf(), index, tiled, request);
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Detail, index, bytes: 0 });
+        self.detail_requests.insert(path.to_path_buf(), (id, request));
+    }
+
     fn request_new_decoded(&mut self, path: &Path, index: usize) {
         if self.inflight.iter().any(|entry| entry.path == path) {
             return;
@@ -209,10 +233,12 @@ impl ImageCache {
         let far_set: HashSet<RequestId> = far_ids.iter().copied().collect();
         self.inflight.retain(|entry| !far_set.contains(&entry.id));
         self.display_requests.retain(|_, id| !far_set.contains(id));
+        self.detail_requests.retain(|_, (id, _)| !far_set.contains(id));
         let dropped: HashSet<RequestId> = self.loader.cancel_far_from(index, radius).into_iter().collect();
         if !dropped.is_empty() {
             self.inflight.retain(|entry| !dropped.contains(&entry.id));
             self.display_requests.retain(|_, id| !dropped.contains(id));
+            self.detail_requests.retain(|_, (id, _)| !dropped.contains(id));
         }
     }
 
@@ -237,6 +263,7 @@ impl ImageCache {
         self.loader.cancel_everything();
         self.inflight.clear();
         self.display_requests.clear();
+        self.detail_requests.clear();
     }
 
     pub fn absorb(&mut self, result: super::LoadResult) -> LoadOutcome {
@@ -244,6 +271,9 @@ impl ImageCache {
         self.inflight.retain(|entry| entry.id != id);
         if result.kind == TaskKind::Display && self.display_requests.get(&result.path) == Some(&id) {
             self.display_requests.remove(&result.path);
+        }
+        if result.kind == TaskKind::Detail && self.detail_requests.get(&result.path).is_some_and(|(request_id, _)| *request_id == id) {
+            self.detail_requests.remove(&result.path);
         }
         match result.outcome {
             Ok(LoadPayload::Image(mut image)) => {
@@ -276,6 +306,7 @@ impl ImageCache {
                     LoadOutcome::Ignored
                 }
             }
+            Ok(LoadPayload::Detail { request, display }) => LoadOutcome::Detail(result.path, request, display),
             Err(e) => {
                 if result.kind == TaskKind::Decode {
                     LoadOutcome::Loaded(result.path, Err(e))
@@ -302,6 +333,10 @@ impl ImageCache {
 
     pub fn forget(&mut self, path: &Path) {
         if let Some(id) = self.display_requests.remove(path) {
+            self.loader.cancel(id);
+            self.inflight.retain(|entry| entry.id != id);
+        }
+        if let Some((id, _)) = self.detail_requests.remove(path) {
             self.loader.cancel(id);
             self.inflight.retain(|entry| entry.id != id);
         }

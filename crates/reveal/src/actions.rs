@@ -55,8 +55,7 @@ pub fn pretty_key(key: &str) -> String {
 
 pub fn copy_image_to_clipboard(image: &DecodedImage) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    let data =
-        arboard::ImageData { width: image.width as usize, height: image.height as usize, bytes: std::borrow::Cow::Borrowed(&image.rgba) };
+    let data = arboard::ImageData { width: image.width as usize, height: image.height as usize, bytes: image.rgba_cow() };
     clipboard.set_image(data).map_err(|e| e.to_string())
 }
 
@@ -70,7 +69,7 @@ pub fn paste_image_from_clipboard() -> Result<DecodedImage, String> {
     let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
     let mut rgba = image.bytes.into_owned();
     rgba.resize(expected, 0);
-    Ok(DecodedImage { width, height, rgba })
+    Ok(DecodedImage::new(rgba, width, height, 4))
 }
 
 pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {

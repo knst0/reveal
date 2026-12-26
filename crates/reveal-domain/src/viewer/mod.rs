@@ -24,6 +24,7 @@ pub struct Viewer {
     pub session: Session,
     watch: Option<SourceWatch>,
     directory_watch: Option<DirectoryWatch>,
+    display_refresh_pending: bool,
 }
 
 struct DirectoryWatch {
@@ -46,10 +47,16 @@ impl Viewer {
             session: Session::new(decoders),
             watch: None,
             directory_watch: None,
+            display_refresh_pending: false,
         }
     }
 
     pub fn render_frame(&mut self) -> Option<RenderFrame> {
+        if let Some(request) = self.presentation.detail_need(&self.view)
+            && let Some(path) = self.presentation.current_path().map(Path::to_path_buf)
+        {
+            self.session.cache.request_detail(&path, request);
+        }
         let mut frame = self.presentation.render_display(&self.view)?;
         if let RenderSource::Animation { .. } = &frame.source {
             frame.frame_index = self.playback.frame_index();
@@ -196,6 +203,14 @@ impl Viewer {
         self.sync_render_config();
     }
 
+    pub fn flush_display_refresh(&mut self) {
+        if !self.display_refresh_pending {
+            return;
+        }
+        self.display_refresh_pending = false;
+        self.session.refresh_displays();
+    }
+
     fn sync_render_config(&mut self) {
         let config: RenderConfig = self.view.render_config();
         self.session.set_render_config(config);
@@ -204,16 +219,17 @@ impl Viewer {
     pub fn set_viewport(&mut self, width: f32, height: f32) -> bool {
         let changed = (self.view.viewport.0 - width).abs() >= f32::EPSILON || (self.view.viewport.1 - height).abs() >= f32::EPSILON;
         self.view.viewport = (width, height);
-        self.sync_render_config();
-        if changed {
-            if self.presentation.has_current() {
-                self.apply_current_fit();
-                let intrinsic = self.presentation.current_intrinsic();
-                self.view.clamp_view(intrinsic);
-            }
-            self.session.refresh_displays();
+        if !changed {
+            return false;
         }
-        changed
+        self.sync_render_config();
+        if self.presentation.has_current() {
+            self.apply_current_fit();
+            let intrinsic = self.presentation.current_intrinsic();
+            self.view.clamp_view(intrinsic);
+        }
+        self.display_refresh_pending = true;
+        true
     }
 
     pub fn set_scale_factor(&mut self, scale_factor: f32) -> bool {
@@ -224,8 +240,8 @@ impl Viewer {
         self.sync_render_config();
         if self.presentation.has_current() {
             self.apply_current_fit();
-            self.session.refresh_displays();
         }
+        self.display_refresh_pending = true;
         true
     }
 
@@ -404,6 +420,7 @@ impl Viewer {
     }
 
     pub fn settle(&mut self) {
+        self.flush_display_refresh();
         self.wait_for_scan();
         loop {
             let waiting_display = self.presentation.current_path().is_some_and(|path| self.session.needs_display(path));
@@ -442,6 +459,7 @@ impl Viewer {
         self.sync_render_config();
         self.presentation.drop_magnification();
         if self.presentation.has_current() {
+            self.display_refresh_pending = false;
             self.session.refresh_displays();
         }
     }
@@ -451,11 +469,7 @@ impl Viewer {
             Origin::Clipboard => PathBuf::from("(clipboard)"),
             Origin::File => PathBuf::from("(memory)"),
         };
-        let output = Arc::new(super::decode::DecodeOutput {
-            decoded: super::decode::Decoded::Still(image),
-            orientation: Orientation::Normal,
-            resolution_dependent: false,
-        });
+        let output = Arc::new(super::decode::DecodeOutput::full(super::decode::Decoded::Still(image), Orientation::Normal, false));
         self.session.set_pending(None);
         self.session.cache.insert_memory(path.clone(), output);
         let entry = self.session.cached(&path);
@@ -535,6 +549,19 @@ impl Viewer {
                 } else {
                     false
                 }
+            }
+            LoadOutcome::Detail(path, request, Some(display)) => {
+                if self.presentation.current_path() == Some(path.as_path()) {
+                    self.presentation.apply_detail(&path, request, display)
+                } else {
+                    false
+                }
+            }
+            LoadOutcome::Detail(path, request, None) => {
+                if self.presentation.current_path() == Some(path.as_path()) {
+                    self.presentation.clear_detail_pending(&path, request);
+                }
+                false
             }
             LoadOutcome::Ignored => false,
         }

@@ -3362,6 +3362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "jpegxl-rs"
 version = "0.17.0+libjxl-0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5268,6 +5277,7 @@ dependencies = [
  "directories",
  "fluent-bundle",
  "image",
+ "jpeg-decoder",
  "kamadak-exif",
  "lexical-sort",
  "log",
@@ -5275,6 +5285,7 @@ dependencies = [
  "objc2-core-services",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
+ "png",
  "rand 0.10.5",
  "rayon",
  "resvg 0.51.0",
@@ -6593,7 +6604,7 @@ dependencies = [
 [[package]]
 name = "ukiyo-codec"
 version = "0.1.0"
-source = "git+https://github.com/shllcd/ukiyo?rev=584e703817c3adb8fa6e1ee1b37937b4207577ef#584e703817c3adb8fa6e1ee1b37937b4207577ef"
+source = "git+https://github.com/shllcd/ukiyo?rev=87b9b83759b8a7683bf823b7aea1e6b3d024df48#87b9b83759b8a7683bf823b7aea1e6b3d024df48"
 dependencies = [
  "bytemuck",
  "image",
@@ -6611,7 +6622,7 @@ dependencies = [
 [[package]]
 name = "ukiyo-image"
 version = "0.1.0"
-source = "git+https://github.com/shllcd/ukiyo?rev=584e703817c3adb8fa6e1ee1b37937b4207577ef#584e703817c3adb8fa6e1ee1b37937b4207577ef"
+source = "git+https://github.com/shllcd/ukiyo?rev=87b9b83759b8a7683bf823b7aea1e6b3d024df48#87b9b83759b8a7683bf823b7aea1e6b3d024df48"
 dependencies = [
  "bytemuck",
  "rayon",
@@ -6621,7 +6632,7 @@ dependencies = [
 [[package]]
 name = "ukiyo-process"
 version = "0.1.0"
-source = "git+https://github.com/shllcd/ukiyo?rev=584e703817c3adb8fa6e1ee1b37937b4207577ef#584e703817c3adb8fa6e1ee1b37937b4207577ef"
+source = "git+https://github.com/shllcd/ukiyo?rev=87b9b83759b8a7683bf823b7aea1e6b3d024df48#87b9b83759b8a7683bf823b7aea1e6b3d024df48"
 dependencies = [
  "rayon",
  "thiserror 2.0.24",
@@ -6631,7 +6642,7 @@ dependencies = [
 [[package]]
 name = "ukiyo-rs"
 version = "0.1.0"
-source = "git+https://github.com/shllcd/ukiyo?rev=584e703817c3adb8fa6e1ee1b37937b4207577ef#584e703817c3adb8fa6e1ee1b37937b4207577ef"
+source = "git+https://github.com/shllcd/ukiyo?rev=87b9b83759b8a7683bf823b7aea1e6b3d024df48#87b9b83759b8a7683bf823b7aea1e6b3d024df48"
 dependencies = [
  "ukiyo-codec",
  "ukiyo-image",

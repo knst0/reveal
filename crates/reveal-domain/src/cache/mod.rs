@@ -12,6 +12,7 @@ pub use worker::{Loader, Priority, RequestId};
 use super::decode::{DecodeError, DecodeOutput, Decoded};
 use super::geometry::RenderConfig;
 use super::image_ops::Display;
+use super::tiles::TileRequest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestKind {
@@ -23,6 +24,7 @@ pub enum RequestKind {
 pub enum TaskKind {
     Decode,
     Display,
+    Detail,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,7 @@ pub struct CachedImage {
 pub enum LoadPayload {
     Image(Box<CachedImage>),
     Display { display: Option<Arc<Display>>, render: RenderConfig },
+    Detail { request: TileRequest, display: Option<Arc<Display>> },
 }
 
 pub struct LoadResult {
@@ -57,6 +60,7 @@ pub struct LoadResult {
 pub enum LoadOutcome {
     Loaded(PathBuf, Result<(), DecodeError>),
     Display(PathBuf),
+    Detail(PathBuf, TileRequest, Option<Arc<Display>>),
     Ignored,
 }
 
@@ -68,8 +72,8 @@ pub fn display_bytes(display: &Display) -> usize {
 
 pub fn measure(output: &DecodeOutput, display: Option<&Display>) -> usize {
     let decoded = match &output.decoded {
-        Decoded::Still(img) => img.rgba.len(),
-        Decoded::Animation(frames) => frames.iter().map(|f| f.image.rgba.len()).sum(),
+        Decoded::Still(img) => img.pixels.len(),
+        Decoded::Animation(frames) => frames.iter().map(|f| f.image.pixels.len()).sum(),
     };
     let display = display.map_or(0, display_bytes);
     decoded.saturating_add(display)

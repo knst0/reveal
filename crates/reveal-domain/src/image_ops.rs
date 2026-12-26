@@ -1,4 +1,4 @@
-use ukiyo::image::{Dtype, ImageView, Layout};
+use ukiyo::image::{Dtype, ImageView, ImageViewMut, Layout};
 use ukiyo::{ResizeAlg, ResizeFilter, ResizeOptions, Resizer};
 
 use super::decode::{Decoded, DecodedImage, Orientation};
@@ -25,16 +25,89 @@ impl Downscaler {
         Self { resizer: Resizer::new() }
     }
 
-    pub fn resize_rgba(&mut self, image: &DecodedImage, width: u32, height: u32, resample: Resample) -> Option<DecodedImage> {
-        let layout = Layout::new(image.width, image.height, 4, Dtype::U8).ok()?;
-        let view = ImageView::from_bytes(&image.rgba, layout).ok()?;
+    fn resize_native(&mut self, image: &DecodedImage, width: u32, height: u32, resample: Resample) -> Option<DecodedImage> {
+        let channels = image.channels;
+        let layout = Layout::new(image.width, image.height, u32::from(channels), Dtype::U8).ok()?;
+        let view = ImageView::from_bytes(&image.pixels, layout).ok()?;
         let algorithm = match resample {
-            Resample::Filtered => ResizeAlg::Convolution(ResizeFilter::Lanczos3),
+            Resample::Filtered => ResizeAlg::Convolution(ResizeFilter::Spline16),
             Resample::Nearest => ResizeAlg::Nearest,
         };
-        let output = self.resizer.resize(&view, width, height, ResizeOptions { algorithm, is_alpha_used: true }).ok()?;
-        let rgba = output.into_contiguous_bytes()?;
-        Some(DecodedImage { width, height, rgba })
+        let output = self.resizer.resize(&view, width, height, ResizeOptions { algorithm, is_alpha_used: channels == 4 }).ok()?;
+        let pixels = output.into_contiguous_bytes()?;
+        Some(DecodedImage::new(pixels, width, height, channels))
+    }
+
+    pub fn resize_bgra_oriented(
+        &mut self,
+        image: &DecodedImage,
+        width: u32,
+        height: u32,
+        resample: Resample,
+        orientation: Orientation,
+    ) -> Option<Vec<u8>> {
+        if image.channels != 4 || orientation.swaps_axes() {
+            let resized = self.resize_native(image, width, height, resample)?;
+            return Some(orient_to_bgra(&resized, orientation));
+        }
+        let layout = Layout::new(image.width, image.height, 4, Dtype::U8).ok()?;
+        let view = ImageView::from_bytes(&image.pixels, layout).ok()?;
+        let algorithm = match resample {
+            Resample::Filtered => ResizeAlg::Convolution(ResizeFilter::Spline16),
+            Resample::Nearest => ResizeAlg::Nearest,
+        };
+        let mut bgra = vec![0u8; (width as usize).checked_mul(height as usize)?.checked_mul(4)?];
+        let dst_layout = Layout::new(width, height, 4, Dtype::U8).ok()?;
+        let mut dst = ImageViewMut::from_bytes(&mut bgra, dst_layout).ok()?;
+        self.resizer.resize_into(&view, &mut dst, ResizeOptions { algorithm, is_alpha_used: true }).ok()?;
+        let (w, h) = (width as usize, height as usize);
+        match orientation {
+            Orientation::Normal => swap_red_blue(&mut bgra),
+            Orientation::FlipH => {
+                mirror_horizontally(&mut bgra, w, h);
+                swap_red_blue(&mut bgra);
+            }
+            Orientation::FlipV => {
+                mirror_vertically(&mut bgra, w, h);
+                swap_red_blue(&mut bgra);
+            }
+            Orientation::Rotate180 => {
+                mirror_horizontally(&mut bgra, w, h);
+                mirror_vertically(&mut bgra, w, h);
+                swap_red_blue(&mut bgra);
+            }
+            Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Transpose | Orientation::Transverse => return None,
+        }
+        Some(bgra)
+    }
+}
+
+fn swap_red_blue(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+}
+
+fn mirror_horizontally(pixels: &mut [u8], width: usize, height: usize) {
+    let row_len = width * 4;
+    for row in pixels.chunks_exact_mut(row_len).take(height) {
+        let (left, right) = row.split_at_mut(width / 2 * 4);
+        let (left_pixels, _) = left.as_chunks_mut::<4>();
+        let (right_pixels, _) = right.as_chunks_mut::<4>();
+        for (index, dst) in left_pixels.iter_mut().enumerate() {
+            let mirror = width - 1 - index;
+            dst.swap_with_slice(&mut right_pixels[mirror - width / 2]);
+        }
+    }
+}
+
+fn mirror_vertically(pixels: &mut [u8], width: usize, height: usize) {
+    let row_len = width * 4;
+    for y in 0..height / 2 {
+        let (top, bottom) = pixels.split_at_mut((height - 1 - y) * row_len);
+        let top_row = &mut top[y * row_len..(y + 1) * row_len];
+        let bottom_row = &mut bottom[..row_len];
+        top_row.swap_with_slice(bottom_row);
     }
 }
 
@@ -113,75 +186,114 @@ fn orientation_dims(width: u32, height: u32, orientation: Orientation) -> (u32, 
     if orientation.swaps_axes() { (height, width) } else { (width, height) }
 }
 
+fn source_pixel(image: &DecodedImage, index: usize) -> [u8; 4] {
+    match image.channels {
+        4 => {
+            let offset = index * 4;
+            match image.pixels.get(offset..offset + 4) {
+                Some(pixel) => [pixel[0], pixel[1], pixel[2], pixel[3]],
+                None => [0, 0, 0, 255],
+            }
+        }
+        3 => {
+            let offset = index * 3;
+            match image.pixels.get(offset..offset + 3) {
+                Some(pixel) => [pixel[0], pixel[1], pixel[2], 255],
+                None => [0, 0, 0, 255],
+            }
+        }
+        2 => {
+            let offset = index * 2;
+            match image.pixels.get(offset..offset + 2) {
+                Some(pixel) => [pixel[0], pixel[0], pixel[0], pixel[1]],
+                None => [0, 0, 0, 255],
+            }
+        }
+        _ => {
+            let gray = image.pixels.get(index).copied().unwrap_or(0);
+            [gray, gray, gray, 255]
+        }
+    }
+}
+
 fn oriented_pixels<const SWAP_RB: bool>(image: &DecodedImage, orientation: Orientation) -> Vec<u8> {
     let (sw, sh) = (image.width as usize, image.height as usize);
     let (dw, dh) = orientation_dims(image.width, image.height, orientation);
     let (dw, dh) = (dw as usize, dh as usize);
     let mut out = vec![0; dw * dh * 4];
-    let (src, _) = image.rgba.as_chunks::<4>();
     let (dst, _) = out.as_chunks_mut::<4>();
-    match orientation {
-        Orientation::Normal => {
-            for (dst_px, src_px) in dst.iter_mut().zip(src) {
-                store_pixel::<SWAP_RB>(dst_px, src_px);
-            }
-        }
-        Orientation::FlipH => {
-            for (dst_row, src_row) in dst.chunks_exact_mut(dw).zip(src.chunks_exact(sw)) {
-                for (dst_px, src_px) in dst_row.iter_mut().zip(src_row.iter().rev()) {
+    if image.channels == 4 {
+        let (src, _) = image.pixels.as_chunks::<4>();
+        match orientation {
+            Orientation::Normal => {
+                for (dst_px, src_px) in dst.iter_mut().zip(src) {
                     store_pixel::<SWAP_RB>(dst_px, src_px);
                 }
             }
-        }
-        Orientation::FlipV => {
-            for (dst_row, src_row) in dst.chunks_exact_mut(dw).zip(src.chunks_exact(sw).rev()) {
-                for (dst_px, src_px) in dst_row.iter_mut().zip(src_row) {
-                    store_pixel::<SWAP_RB>(dst_px, src_px);
+            Orientation::FlipH => {
+                for (dst_row, src_row) in dst.chunks_exact_mut(dw).zip(src.chunks_exact(sw)) {
+                    for (dst_px, src_px) in dst_row.iter_mut().zip(src_row.iter().rev()) {
+                        store_pixel::<SWAP_RB>(dst_px, src_px);
+                    }
+                }
+            }
+            Orientation::FlipV => {
+                for (dst_row, src_row) in dst.chunks_exact_mut(dw).zip(src.chunks_exact(sw).rev()) {
+                    for (dst_px, src_px) in dst_row.iter_mut().zip(src_row) {
+                        store_pixel::<SWAP_RB>(dst_px, src_px);
+                    }
+                }
+            }
+            Orientation::Rotate180 => {
+                for (dst_row, src_row) in dst.chunks_exact_mut(dw).zip(src.chunks_exact(sw).rev()) {
+                    for (dst_px, src_px) in dst_row.iter_mut().zip(src_row.iter().rev()) {
+                        store_pixel::<SWAP_RB>(dst_px, src_px);
+                    }
+                }
+            }
+            Orientation::Rotate90 => {
+                for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
+                    for (dx, dst_px) in dst_row.iter_mut().enumerate() {
+                        let sx = dy;
+                        let sy = sh - 1 - dx;
+                        store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
+                    }
+                }
+            }
+            Orientation::Rotate270 => {
+                for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
+                    for (dx, dst_px) in dst_row.iter_mut().enumerate() {
+                        let sx = sw - 1 - dy;
+                        let sy = dx;
+                        store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
+                    }
+                }
+            }
+            Orientation::Transpose => {
+                for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
+                    for (dx, dst_px) in dst_row.iter_mut().enumerate() {
+                        let sx = dy;
+                        let sy = dx;
+                        store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
+                    }
+                }
+            }
+            Orientation::Transverse => {
+                for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
+                    for (dx, dst_px) in dst_row.iter_mut().enumerate() {
+                        let sx = sw - 1 - dy;
+                        let sy = sh - 1 - dx;
+                        store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
+                    }
                 }
             }
         }
-        Orientation::Rotate180 => {
-            for (dst_row, src_row) in dst.chunks_exact_mut(dw).zip(src.chunks_exact(sw).rev()) {
-                for (dst_px, src_px) in dst_row.iter_mut().zip(src_row.iter().rev()) {
-                    store_pixel::<SWAP_RB>(dst_px, src_px);
-                }
-            }
-        }
-        Orientation::Rotate90 => {
-            for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
-                for (dx, dst_px) in dst_row.iter_mut().enumerate() {
-                    let sx = dy;
-                    let sy = sh - 1 - dx;
-                    store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
-                }
-            }
-        }
-        Orientation::Rotate270 => {
-            for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
-                for (dx, dst_px) in dst_row.iter_mut().enumerate() {
-                    let sx = sw - 1 - dy;
-                    let sy = dx;
-                    store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
-                }
-            }
-        }
-        Orientation::Transpose => {
-            for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
-                for (dx, dst_px) in dst_row.iter_mut().enumerate() {
-                    let sx = dy;
-                    let sy = dx;
-                    store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
-                }
-            }
-        }
-        Orientation::Transverse => {
-            for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
-                for (dx, dst_px) in dst_row.iter_mut().enumerate() {
-                    let sx = sw - 1 - dy;
-                    let sy = sh - 1 - dx;
-                    store_pixel::<SWAP_RB>(dst_px, &src[sy * sw + sx]);
-                }
-            }
+        return out;
+    }
+    for (dy, dst_row) in dst.chunks_exact_mut(dw).enumerate() {
+        for (dx, dst_px) in dst_row.iter_mut().enumerate() {
+            let (sx, sy) = source_coords(orientation, sw, sh, dx, dy);
+            store_pixel::<SWAP_RB>(dst_px, &source_pixel(image, sy * sw + sx));
         }
     }
     out
@@ -192,11 +304,14 @@ pub fn orient_to_bgra(image: &DecodedImage, orientation: Orientation) -> Vec<u8>
 }
 
 pub fn orient_rgba(image: &DecodedImage, orientation: Orientation) -> DecodedImage {
-    if orientation == Orientation::Normal {
+    if orientation == Orientation::Normal && image.channels == 4 {
         return image.clone();
     }
+    if orientation == Orientation::Normal {
+        return DecodedImage::new(image.rgba_cow().into_owned(), image.width, image.height, 4);
+    }
     let (width, height) = orientation_dims(image.width, image.height, orientation);
-    DecodedImage { rgba: oriented_pixels::<false>(image, orientation), width, height }
+    DecodedImage::new(oriented_pixels::<false>(image, orientation), width, height, 4)
 }
 
 pub fn prepare_display(
@@ -212,8 +327,8 @@ pub fn prepare_display(
     let bgra = if scaled_size == (image.width, image.height) {
         orient_to_bgra(image, orientation)
     } else {
-        match downscaler.resize_rgba(image, scaled_size.0, scaled_size.1, resample) {
-            Some(resized) => orient_to_bgra(&resized, orientation),
+        match downscaler.resize_bgra_oriented(image, scaled_size.0, scaled_size.1, resample, orientation) {
+            Some(bgra) => bgra,
             None => {
                 let (w, h) = oriented_size(scaled_size, orientation);
                 vec![0; (w as usize).saturating_mul(h as usize).saturating_mul(4)]
@@ -239,15 +354,15 @@ pub fn prepare_thumbnail(
     let bgra = if target == (image.width, image.height) {
         orient_to_bgra(image, orientation)
     } else {
-        match downscaler.resize_rgba(image, target.0, target.1, resample) {
-            Some(resized) => orient_to_bgra(&resized, orientation),
+        match downscaler.resize_bgra_oriented(image, target.0, target.1, resample, orientation) {
+            Some(bgra) => bgra,
             None => vec![0; (target_oriented.0 as usize).saturating_mul(target_oriented.1 as usize).saturating_mul(4)],
         }
     };
     Display { bgra, width: target_oriented.0, height: target_oriented.1, source, resample }
 }
 
-fn source_coords(orientation: Orientation, sw: usize, sh: usize, dx: usize, dy: usize) -> (usize, usize) {
+pub(crate) fn source_coords(orientation: Orientation, sw: usize, sh: usize, dx: usize, dy: usize) -> (usize, usize) {
     match orientation {
         Orientation::Normal => (dx, dy),
         Orientation::FlipH => (sw - 1 - dx, dy),
@@ -267,8 +382,7 @@ pub fn sample_color(image: &DecodedImage, orientation: Orientation, ox: u32, oy:
     }
     let (sw, sh) = (image.width as usize, image.height as usize);
     let (sx, sy) = source_coords(orientation, sw, sh, ox as usize, oy as usize);
-    let index = (sy * sw + sx) * 4;
-    let pixel = image.rgba.get(index..index + 4)?;
+    let pixel = source_pixel(image, sy * sw + sx);
     Some(super::color::RgbaColor { r: pixel[0], g: pixel[1], b: pixel[2], a: pixel[3] })
 }
 
@@ -288,7 +402,6 @@ fn magnify_oriented_bgra(
         return (Vec::new(), 0, 0);
     }
     let mut out = vec![0; (dst_w as usize).saturating_mul(dst_h as usize).saturating_mul(4)];
-    let (src, _) = image.rgba.as_chunks::<4>();
     let (dst, _) = out.as_chunks_mut::<4>();
     let (sw, sh) = (image.width as usize, image.height as usize);
     for dy in 0..dst_h {
@@ -297,10 +410,26 @@ fn magnify_oriented_bgra(
         for dx in 0..dst_w {
             let ox = cx + ((dx as u64 * cw as u64) / dst_w as u64) as u32;
             let (sx, sy) = source_coords(orientation, sw, sh, ox as usize, oy as usize);
-            store_pixel::<true>(&mut dst[dst_row + dx as usize], &src[sy * sw + sx]);
+            store_pixel::<true>(&mut dst[dst_row + dx as usize], &source_pixel(image, sy * sw + sx));
         }
     }
     (out, dst_w, dst_h)
+}
+
+const MAGNIFY_ALIGN: u32 = 64;
+
+pub(crate) fn magnify_aligned_crop(crop: (u32, u32, u32, u32), source: (u32, u32), factor: u32) -> (u32, u32, u32, u32) {
+    let align = u64::from(MAGNIFY_ALIGN);
+    let x0 = u64::from(crop.0) / align * align;
+    let y0 = u64::from(crop.1) / align * align;
+    let x1 = ((u64::from(crop.0) + u64::from(crop.2)).div_ceil(align) * align).min(u64::from(source.0));
+    let y1 = ((u64::from(crop.1) + u64::from(crop.3)).div_ceil(align) * align).min(u64::from(source.1));
+    if x1 <= x0 || y1 <= y0 {
+        return crop;
+    }
+    let aligned = ((x0 as u32), (y0 as u32), ((x1 - x0) as u32), ((y1 - y0) as u32));
+    let bytes = u64::from(aligned.2) * u64::from(aligned.3) * u64::from(factor) * u64::from(factor) * 4;
+    if bytes <= MAGNIFY_BUDGET_BYTES { aligned } else { crop }
 }
 
 pub fn magnify_crop_oriented(image: &DecodedImage, orientation: Orientation, crop: (u32, u32, u32, u32), factor: u32) -> Option<Display> {

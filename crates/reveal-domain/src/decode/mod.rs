@@ -1,11 +1,15 @@
+mod preview;
 mod psd;
 mod svg;
 mod ukiyo_decoder;
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+
+use super::tiles::TiledImage;
 
 pub use svg::Fonts;
 
@@ -13,9 +17,43 @@ pub const MAX_ANIMATION_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
-    pub rgba: Vec<u8>,
+    pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    pub channels: u8,
+}
+
+impl DecodedImage {
+    pub fn new(pixels: Vec<u8>, width: u32, height: u32, channels: u8) -> Self {
+        Self { pixels, width, height, channels }
+    }
+
+    pub fn rgba_cow(&self) -> Cow<'_, [u8]> {
+        if self.channels == 4 {
+            return Cow::Borrowed(&self.pixels);
+        }
+        let pixels = (self.width as usize).saturating_mul(self.height as usize);
+        let mut rgba = Vec::with_capacity(pixels.saturating_mul(4));
+        match self.channels {
+            1 => {
+                for &gray in &self.pixels {
+                    rgba.extend_from_slice(&[gray, gray, gray, 255]);
+                }
+            }
+            2 => {
+                for pixel in self.pixels.as_chunks::<2>().0 {
+                    rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
+                }
+            }
+            3 => {
+                for pixel in self.pixels.as_chunks::<3>().0 {
+                    rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+                }
+            }
+            _ => rgba.extend_from_slice(&self.pixels),
+        }
+        Cow::Owned(rgba)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +112,23 @@ pub struct DecodeOutput {
     pub decoded: Decoded,
     pub orientation: Orientation,
     pub resolution_dependent: bool,
+    pub source_size: (u32, u32),
+    pub is_preview: bool,
+    pub tiled: Option<Arc<TiledImage>>,
+}
+
+impl DecodeOutput {
+    pub fn full(decoded: Decoded, orientation: Orientation, resolution_dependent: bool) -> Self {
+        let source_size = match &decoded {
+            Decoded::Still(image) => (image.width, image.height),
+            Decoded::Animation(frames) => frames.first().map_or((0, 0), |frame| (frame.image.width, frame.image.height)),
+        };
+        Self { decoded, orientation, resolution_dependent, source_size, is_preview: false, tiled: None }
+    }
+
+    pub fn preview(decoded: DecodedImage, orientation: Orientation, source_size: (u32, u32), tiled: Option<Arc<TiledImage>>) -> Self {
+        Self { decoded: Decoded::Still(decoded), orientation, resolution_dependent: true, source_size, is_preview: true, tiled }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -151,17 +206,25 @@ impl DecoderSet {
     }
 
     pub(crate) fn decode_inner(&self, req: &DecodeRequest<'_>) -> Result<DecodeOutput, DecodeError> {
-        let (decoded, orientation, resolution_dependent) = if svg::SvgDecoder::probe(req) {
-            (svg::SvgDecoder.decode(req, &self.fonts)?, None, true)
-        } else if ukiyo_decoder::UkiyoDecoder.probe(req) {
-            (ukiyo_decoder::UkiyoDecoder.decode(req)?, ukiyo_decoder::UkiyoDecoder.orientation(req), false)
-        } else if psd::PsdDecoder::probe(req) {
-            (psd::PsdDecoder.decode(req)?, None, false)
-        } else {
-            return Err(DecodeError::NoDecoder);
-        };
-        let orientation = orientation.unwrap_or_else(|| exif_orientation(req.bytes));
-        Ok(DecodeOutput { decoded, orientation, resolution_dependent })
+        if svg::SvgDecoder::probe(req) {
+            let decoded = svg::SvgDecoder.decode(req, &self.fonts)?;
+            let orientation = exif_orientation(req.bytes);
+            return Ok(DecodeOutput::full(decoded, orientation, true));
+        }
+        if ukiyo_decoder::UkiyoDecoder.probe(req) {
+            if let Some(output) = ukiyo_decoder::UkiyoDecoder.preview(req) {
+                return Ok(output);
+            }
+            let decoded = ukiyo_decoder::UkiyoDecoder.decode(req)?;
+            let orientation = ukiyo_decoder::UkiyoDecoder.orientation(req).unwrap_or_else(|| exif_orientation(req.bytes));
+            return Ok(DecodeOutput::full(decoded, orientation, false));
+        }
+        if psd::PsdDecoder::probe(req) {
+            let decoded = psd::PsdDecoder.decode(req)?;
+            let orientation = exif_orientation(req.bytes);
+            return Ok(DecodeOutput::full(decoded, orientation, false));
+        }
+        Err(DecodeError::NoDecoder)
     }
 
     pub fn decode(&self, req: &DecodeRequest<'_>) -> Result<DecodeOutput, DecodeError> {
@@ -205,14 +268,6 @@ pub fn exif_orientation(bytes: &[u8]) -> Orientation {
     let mut cursor = std::io::Cursor::new(bytes);
     let reader = exif::Reader::new();
     let Ok(exif) = reader.read_from_container(&mut cursor) else {
-        return Orientation::Normal;
-    };
-    orientation_from_exif(&exif)
-}
-
-pub(crate) fn exif_orientation_raw(data: Vec<u8>) -> Orientation {
-    let reader = exif::Reader::new();
-    let Ok(exif) = reader.read_raw(data) else {
         return Orientation::Normal;
     };
     orientation_from_exif(&exif)

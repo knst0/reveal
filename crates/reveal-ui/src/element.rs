@@ -11,7 +11,7 @@ pub struct ImageElement {
     intrinsic: (f32, f32),
     transform: ViewTransform,
     frame_index: usize,
-    crop: Option<(u32, u32, u32, u32)>,
+    crop: Option<(f32, f32, f32, f32)>,
     corner_radius: Pixels,
 }
 
@@ -25,7 +25,7 @@ impl ImageElement {
         intrinsic: (f32, f32),
         transform: ViewTransform,
         frame_index: usize,
-        crop: Option<(u32, u32, u32, u32)>,
+        crop: Option<(f32, f32, f32, f32)>,
     ) -> Self {
         Self { image, intrinsic, transform, frame_index, crop, corner_radius: px(0.) }
     }
@@ -72,9 +72,7 @@ impl Element for ImageElement {
         let transform = self.transform;
         let (x, y, w, h) = transform.image_bounds(self.intrinsic, viewport);
         let (x, y, w, h) = match self.crop {
-            Some((cx, cy, cw, ch)) => {
-                (x + cx as f32 * transform.zoom, y + cy as f32 * transform.zoom, cw as f32 * transform.zoom, ch as f32 * transform.zoom)
-            }
+            Some((cx, cy, cw, ch)) => (x + cx * transform.zoom, y + cy * transform.zoom, cw * transform.zoom, ch * transform.zoom),
             None => (x, y, w, h),
         };
         PaintPlan {

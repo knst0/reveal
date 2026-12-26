@@ -865,6 +865,9 @@ impl RevealApp {
             }
             this.update(cx, |this, _| {
                 this.resize_settling = false;
+                for pane in 0..this.existing_panes() {
+                    this.pane_mut(pane).flush_display_refresh();
+                }
                 this.wake();
             })
             .ok();

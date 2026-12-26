@@ -9,6 +9,7 @@ use super::super::decode::{DecodeError, DecodeOutput, DecodeRequest, Decoded, De
 use super::super::directory::FileStamp;
 use super::super::geometry::RenderConfig;
 use super::super::image_ops::{Downscaler, prepare_display};
+use super::super::tiles::{TileRequest, TiledImage};
 use super::{CachedImage, DisplayCache, LoadPayload, LoadResult, TaskKind, measure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,6 +27,8 @@ struct Task {
     priority: Priority,
     render: RenderConfig,
     output: Option<Arc<DecodeOutput>>,
+    tiled: Option<Arc<TiledImage>>,
+    detail: Option<TileRequest>,
 }
 
 #[derive(Default)]
@@ -122,13 +125,39 @@ impl Loader {
 
     pub fn request_decode(&self, path: PathBuf, index: usize, render: RenderConfig, priority: Priority) -> RequestId {
         let id = RequestId(self.next_id.fetch_add(1, Ordering::Relaxed));
-        self.enqueue(Task { id, path, index, kind: TaskKind::Decode, priority, render, output: None });
+        self.enqueue(Task { id, path, index, kind: TaskKind::Decode, priority, render, output: None, tiled: None, detail: None });
         id
     }
 
     pub fn request_display(&self, path: PathBuf, index: usize, output: Arc<DecodeOutput>, render: RenderConfig) -> RequestId {
         let id = RequestId(self.next_id.fetch_add(1, Ordering::Relaxed));
-        self.enqueue(Task { id, path, index, kind: TaskKind::Display, priority: Priority::Display, render, output: Some(output) });
+        self.enqueue(Task {
+            id,
+            path,
+            index,
+            kind: TaskKind::Display,
+            priority: Priority::Display,
+            render,
+            output: Some(output),
+            tiled: None,
+            detail: None,
+        });
+        id
+    }
+
+    pub fn request_detail(&self, path: PathBuf, index: usize, tiled: Arc<TiledImage>, request: TileRequest) -> RequestId {
+        let id = RequestId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        self.enqueue(Task {
+            id,
+            path,
+            index,
+            kind: TaskKind::Detail,
+            priority: Priority::Display,
+            render: RenderConfig::default(),
+            output: None,
+            tiled: Some(tiled),
+            detail: Some(request),
+        });
         id
     }
 
@@ -218,7 +247,15 @@ fn execute(task: &Task, decoders: &DecoderSet, downscaler: &mut Downscaler) -> R
     match task.kind {
         TaskKind::Decode => decode_task(task, decoders, downscaler),
         TaskKind::Display => display_task(task, downscaler),
+        TaskKind::Detail => detail_task(task),
     }
+}
+
+fn detail_task(task: &Task) -> Result<LoadPayload, DecodeError> {
+    let request = task.detail.ok_or_else(|| DecodeError::Decode("missing tile request".into()))?;
+    let tiled = task.tiled.as_ref().ok_or_else(|| DecodeError::Decode("missing tiled image".into()))?;
+    let display = tiled.render_request(request).map(Arc::new);
+    Ok(LoadPayload::Detail { request, display })
 }
 
 fn decode_task(task: &Task, decoders: &DecoderSet, downscaler: &mut Downscaler) -> Result<LoadPayload, DecodeError> {

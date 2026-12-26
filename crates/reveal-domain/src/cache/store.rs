@@ -2,7 +2,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
+use super::super::decode::{DecodeOutput, DecodedImage, Orientation};
 use super::{CachedImage, DisplayCache, display_bytes, measure};
+
+const FULL_RETENTION_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NavigationDirection {
@@ -156,7 +161,26 @@ impl CacheStore {
     }
 
     fn evict_to_fit(&mut self, current_index: usize) {
-        while self.used_bytes > self.capacity_bytes {
+        loop {
+            let over_capacity = self.used_bytes > self.capacity_bytes;
+            let over_full = self.full_bytes() > FULL_RETENTION_BYTES;
+            if !over_capacity && !over_full {
+                break;
+            }
+            let demote = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.index != current_index && !e.image.output.is_preview && e.image.display.is_some())
+                .min_by_key(|(_, e)| keep_cost(e.index, current_index, self.direction))
+                .map(|(path, _)| path.clone());
+            if let Some(path) = demote
+                && self.demote(&path)
+            {
+                continue;
+            }
+            if !over_capacity {
+                break;
+            }
             let victim = self
                 .entries
                 .iter()
@@ -168,5 +192,42 @@ impl CacheStore {
             };
             self.remove(&path);
         }
+    }
+
+    fn full_bytes(&self) -> usize {
+        self.entries.values().filter(|entry| !entry.image.output.is_preview).map(|entry| entry.image.bytes).sum()
+    }
+
+    fn demote(&mut self, path: &Path) -> bool {
+        let Some(entry) = self.entries.get_mut(path) else {
+            return false;
+        };
+        if entry.image.output.is_preview {
+            return false;
+        }
+        let Some(cached) = entry.image.display.as_ref() else {
+            return false;
+        };
+        let display = &cached.display;
+        let width = display.width;
+        let height = display.height;
+        let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
+            return false;
+        };
+        let mut rgba = Vec::new();
+        if rgba.try_reserve_exact(pixel_count.saturating_mul(4)).is_err() {
+            return false;
+        }
+        rgba.resize(pixel_count.saturating_mul(4), 0);
+        for (dst, src) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(display.bgra.as_chunks::<4>().0) {
+            *dst = [src[2], src[1], src[0], src[3]];
+        }
+        let preview = DecodeOutput::preview(DecodedImage::new(rgba, width, height, 4), Orientation::Normal, display.source, None);
+        let previous = entry.image.bytes;
+        let next = measure(&preview, Some(display));
+        entry.image.output = Arc::new(preview);
+        entry.image.bytes = next;
+        self.used_bytes = self.used_bytes.saturating_sub(previous).saturating_add(next);
+        self.entries.contains_key(path)
     }
 }

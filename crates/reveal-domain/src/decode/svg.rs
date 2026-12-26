@@ -160,7 +160,7 @@ impl SvgDecoder {
         let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| DecodeError::Decode("svg raster allocation failed".into()))?;
         resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
 
-        Ok(Decoded::Still(DecodedImage { width, height, rgba: pixmap.take_demultiplied() }))
+        Ok(Decoded::Still(DecodedImage::new(pixmap.take_demultiplied(), width, height, 4)))
     }
 }
 

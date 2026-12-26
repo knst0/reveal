@@ -21,6 +21,6 @@ impl PsdDecoder {
             log::warn!("PSD layers unreadable, showing merged composite: {error}");
         }
         let image = file.composite_rgba8().map_err(map_error)?;
-        Ok(Decoded::Still(DecodedImage { rgba: image.data, width: image.width, height: image.height }))
+        Ok(Decoded::Still(DecodedImage::new(image.data, image.width, image.height, 4)))
     }
 }
