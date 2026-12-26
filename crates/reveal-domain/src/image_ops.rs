@@ -401,16 +401,41 @@ fn magnify_oriented_bgra(
     if cw == 0 || ch == 0 || dst_w == 0 || dst_h == 0 {
         return (Vec::new(), 0, 0);
     }
-    let mut out = vec![0; (dst_w as usize).saturating_mul(dst_h as usize).saturating_mul(4)];
-    let (dst, _) = out.as_chunks_mut::<4>();
+    let (dw, dh) = (dst_w as usize, dst_h as usize);
+    let (cw, ch) = (cw as usize, ch as usize);
+    let (cx, cy) = (cx as usize, cy as usize);
     let (sw, sh) = (image.width as usize, image.height as usize);
-    for dy in 0..dst_h {
-        let oy = cy + ((dy as u64 * ch as u64) / dst_h as u64) as u32;
-        let dst_row = dy as usize * dst_w as usize;
-        for dx in 0..dst_w {
-            let ox = cx + ((dx as u64 * cw as u64) / dst_w as u64) as u32;
-            let (sx, sy) = source_coords(orientation, sw, sh, ox as usize, oy as usize);
-            store_pixel::<true>(&mut dst[dst_row + dx as usize], &source_pixel(image, sy * sw + sx));
+    let mut out = vec![0; dw.saturating_mul(dh).saturating_mul(4)];
+    if orientation == Orientation::Normal && dw % cw == 0 && dh % ch == 0 {
+        let fx = dw / cw;
+        let fy = dh / ch;
+        let row_bytes = dw * 4;
+        let mut row = vec![0u8; row_bytes];
+        for sy in 0..ch {
+            let src_row = (cy + sy) * sw + cx;
+            {
+                let (row_px, _) = row.as_chunks_mut::<4>();
+                for dx in 0..cw {
+                    let mut pixel = [0u8; 4];
+                    store_pixel::<true>(&mut pixel, &source_pixel(image, src_row + dx));
+                    row_px[dx * fx..(dx + 1) * fx].fill(pixel);
+                }
+            }
+            for dy in 0..fy {
+                let start = (sy * fy + dy) * row_bytes;
+                out[start..start + row_bytes].copy_from_slice(&row);
+            }
+        }
+        return (out, dst_w, dst_h);
+    }
+    let (dst, _) = out.as_chunks_mut::<4>();
+    for dy in 0..dh {
+        let oy = cy + ((dy as u64 * ch as u64) / dh as u64) as usize;
+        let dst_row = dy * dw;
+        for dx in 0..dw {
+            let ox = cx + ((dx as u64 * cw as u64) / dw as u64) as usize;
+            let (sx, sy) = source_coords(orientation, sw, sh, ox, oy);
+            store_pixel::<true>(&mut dst[dst_row + dx], &source_pixel(image, sy * sw + sx));
         }
     }
     (out, dst_w, dst_h)
