@@ -37,8 +37,21 @@ fn rgba_hex(color: reveal_domain::color::RgbaColor) -> u32 {
 }
 
 impl RevealApp {
+    fn prewarm_pane_textures(&mut self, pane: usize, current: Option<&Arc<reveal_domain::image_ops::Display>>) {
+        let mut displays = self.pane(pane).cached_displays();
+        if let Some(current) = current {
+            displays.retain(|display| !Arc::ptr_eq(display, current));
+        }
+        self.textures.prewarm(&displays);
+    }
+
     pub(crate) fn pane_element(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) -> ImageElement {
         let frame: Option<RenderFrame> = self.pane_mut(pane).render_frame();
+        let current = frame.as_ref().and_then(|frame| match &frame.source {
+            RenderSource::Still(display) => Some(display),
+            RenderSource::Animation { .. } => None,
+        });
+        self.prewarm_pane_textures(pane, current);
         match frame {
             Some(frame) => {
                 let texture = match &frame.source {
@@ -56,6 +69,11 @@ impl RevealApp {
 
     pub(crate) fn pane_texture(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, usize)> {
         let frame = self.pane_mut(pane).render_frame()?;
+        let current = match &frame.source {
+            RenderSource::Still(display) => Some(display),
+            RenderSource::Animation { .. } => None,
+        };
+        self.prewarm_pane_textures(pane, current);
         let texture = match &frame.source {
             RenderSource::Still(display) => self.textures.paint_display(pane, display, window, cx),
             RenderSource::Animation { output, .. } => self.textures.paint_animation(pane, output, window, cx),

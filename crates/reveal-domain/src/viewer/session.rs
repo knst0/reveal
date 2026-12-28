@@ -120,6 +120,10 @@ impl Session {
         self.cache.get(path).cloned()
     }
 
+    pub fn cached_displays(&self) -> Vec<Arc<super::super::image_ops::Display>> {
+        self.cache.cached_displays()
+    }
+
     pub fn is_cached(&self, path: &Path) -> bool {
         self.cache.get(path).is_some()
     }

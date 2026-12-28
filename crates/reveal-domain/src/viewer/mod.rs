@@ -136,6 +136,10 @@ impl Viewer {
         self.presentation.current_file()
     }
 
+    pub fn cached_displays(&self) -> Vec<Arc<Display>> {
+        self.session.cached_displays()
+    }
+
     pub fn current_origin(&self) -> Option<Origin> {
         self.presentation.current_origin()
     }

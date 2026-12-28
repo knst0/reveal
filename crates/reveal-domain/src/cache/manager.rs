@@ -86,6 +86,12 @@ impl ImageCache {
         self.store.get(path)
     }
 
+    pub fn cached_displays(&self) -> Vec<Arc<super::super::image_ops::Display>> {
+        let mut entries = self.store.displays();
+        entries.sort_by_key(|(index, _)| (super::window_distance(*index, self.current, self.length), *index));
+        entries.into_iter().map(|(_, display)| display).collect()
+    }
+
     pub fn contains(&self, path: &Path) -> bool {
         self.store.contains(path)
     }

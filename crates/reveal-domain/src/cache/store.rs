@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::super::decode::{DecodeOutput, DecodedImage, Orientation};
+use super::super::image_ops::Display;
 use super::{CachedImage, DisplayCache, display_bytes, measure};
 
 const FULL_RETENTION_BYTES: usize = 128 * 1024 * 1024;
@@ -108,6 +109,13 @@ impl CacheStore {
 
     pub fn index_of(&self, path: &Path) -> Option<usize> {
         self.entries.get(path).map(|e| e.index)
+    }
+
+    pub fn displays(&self) -> Vec<(usize, Arc<Display>)> {
+        self.entries
+            .values()
+            .filter_map(|entry| entry.image.display.as_ref().map(|cached| (entry.index, Arc::clone(&cached.display))))
+            .collect()
     }
 
     pub fn insert(&mut self, image: CachedImage, index: usize, current_index: usize) {
