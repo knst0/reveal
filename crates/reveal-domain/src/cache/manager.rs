@@ -160,7 +160,7 @@ impl ImageCache {
         if self.inflight.iter().any(|entry| entry.path == path) {
             return;
         }
-        let estimated = estimate_decoded_bytes(path).unwrap_or(0);
+        let estimated = file_bytes(path);
         let id = self.loader.request_decode(path.to_path_buf(), index, self.render, Priority::Explicit);
         self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, bytes: estimated });
     }
@@ -169,7 +169,7 @@ impl ImageCache {
         if self.store.contains(path) || self.inflight.iter().any(|entry| entry.path == path) {
             return;
         }
-        let estimated = estimate_decoded_bytes(path).or_else(|| std::fs::metadata(path).ok().map(|meta| meta.len() as usize)).unwrap_or(0);
+        let estimated = file_bytes(path);
         if !explicit {
             let inflight: usize = self.inflight.iter().filter(|entry| entry.kind == TaskKind::Decode).map(|entry| entry.bytes).sum();
             let remaining = self.store.capacity_bytes().saturating_sub(self.store.used_bytes()).saturating_sub(inflight);
@@ -334,8 +334,8 @@ impl ImageCache {
     }
 }
 
-fn estimate_decoded_bytes(path: &Path) -> Option<usize> {
-    super::super::decode::probe_dimensions(path).map(|(width, height)| (width as usize).saturating_mul(height as usize).saturating_mul(4))
+fn file_bytes(path: &Path) -> usize {
+    std::fs::metadata(path).ok().map_or(0, |meta| meta.len() as usize)
 }
 
 pub fn default_threads() -> usize {
