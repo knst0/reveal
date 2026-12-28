@@ -1,10 +1,10 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
-use super::super::decode::{DecodeOutput, DecodedImage, Orientation};
+use super::super::decode::DecodeOutput;
 use super::super::image_ops::Display;
 use super::{CachedImage, DisplayCache, display_bytes, measure};
 
@@ -66,6 +66,13 @@ pub struct CacheStore {
     used_bytes: usize,
     direction: NavigationDirection,
     entries: HashMap<PathBuf, Entry>,
+    pending_demotes: HashSet<PathBuf>,
+}
+
+pub struct DemoteJob {
+    pub path: PathBuf,
+    pub index: usize,
+    pub display: Arc<Display>,
 }
 
 #[derive(Debug)]
@@ -76,7 +83,13 @@ struct Entry {
 
 impl CacheStore {
     pub fn new(capacity_bytes: usize) -> Self {
-        Self { capacity_bytes, used_bytes: 0, direction: NavigationDirection::Unknown, entries: HashMap::new() }
+        Self {
+            capacity_bytes,
+            used_bytes: 0,
+            direction: NavigationDirection::Unknown,
+            entries: HashMap::new(),
+            pending_demotes: HashSet::new(),
+        }
     }
 
     pub fn set_direction(&mut self, direction: NavigationDirection) {
@@ -151,9 +164,59 @@ impl CacheStore {
     }
 
     pub fn remove(&mut self, path: &Path) {
+        self.pending_demotes.remove(path);
         if let Some(entry) = self.entries.remove(path) {
             self.used_bytes = self.used_bytes.saturating_sub(entry.image.bytes);
         }
+    }
+
+    pub fn clear_pending_demotes(&mut self) {
+        self.pending_demotes.clear();
+    }
+
+    pub fn next_demote(&mut self, current_index: usize) -> Option<DemoteJob> {
+        if self.full_bytes() <= FULL_RETENTION_BYTES {
+            return None;
+        }
+        let candidate = self
+            .entries
+            .iter()
+            .filter(|(path, entry)| {
+                entry.index != current_index
+                    && !entry.image.output.is_preview
+                    && entry.image.display.is_some()
+                    && !self.pending_demotes.contains(*path)
+            })
+            .min_by_key(|(_, entry)| keep_cost(entry.index, current_index, self.direction))
+            .and_then(|(path, entry)| {
+                let display = entry.image.display.as_ref()?;
+                Some((path.clone(), entry.index, Arc::clone(&display.display)))
+            });
+        let (path, index, display) = candidate?;
+        self.pending_demotes.insert(path.clone());
+        Some(DemoteJob { path, index, display })
+    }
+
+    pub fn apply_demote(&mut self, path: &Path, display: &Arc<Display>, output: Arc<DecodeOutput>) -> bool {
+        self.pending_demotes.remove(path);
+        let Some(entry) = self.entries.get_mut(path) else {
+            return false;
+        };
+        if entry.image.output.is_preview {
+            return false;
+        }
+        let Some(cached) = entry.image.display.as_ref() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&cached.display, display) {
+            return false;
+        }
+        let previous = entry.image.bytes;
+        let next = measure(&output, Some(display.as_ref()));
+        entry.image.output = output;
+        entry.image.bytes = next;
+        self.used_bytes = self.used_bytes.saturating_sub(previous).saturating_add(next);
+        true
     }
 
     pub fn reindex(&mut self, index_of: impl Fn(&Path) -> Option<usize>) {
@@ -161,6 +224,7 @@ impl CacheStore {
         for path in stale {
             self.remove(&path);
         }
+        self.pending_demotes.retain(|path| self.entries.contains_key(path));
         for entry in self.entries.values_mut() {
             if let Some(index) = index_of(&entry.image.path) {
                 entry.index = index;
@@ -168,31 +232,18 @@ impl CacheStore {
         }
     }
 
-    fn evict_to_fit(&mut self, current_index: usize) {
+    pub fn evict_to_fit(&mut self, current_index: usize) {
+        if self.full_bytes() > FULL_RETENTION_BYTES {
+            return;
+        }
         loop {
-            let over_capacity = self.used_bytes > self.capacity_bytes;
-            let over_full = self.full_bytes() > FULL_RETENTION_BYTES;
-            if !over_capacity && !over_full {
-                break;
-            }
-            let demote = self
-                .entries
-                .iter()
-                .filter(|(_, e)| e.index != current_index && !e.image.output.is_preview && e.image.display.is_some())
-                .min_by_key(|(_, e)| keep_cost(e.index, current_index, self.direction))
-                .map(|(path, _)| path.clone());
-            if let Some(path) = demote
-                && self.demote(&path)
-            {
-                continue;
-            }
-            if !over_capacity {
+            if self.used_bytes <= self.capacity_bytes {
                 break;
             }
             let victim = self
                 .entries
                 .iter()
-                .filter(|(_, e)| e.index != current_index)
+                .filter(|(path, e)| e.index != current_index && !self.pending_demotes.contains(*path))
                 .min_by_key(|(_, e)| keep_cost(e.index, current_index, self.direction))
                 .map(|(path, _)| path.clone());
             let Some(path) = victim else {
@@ -204,38 +255,5 @@ impl CacheStore {
 
     fn full_bytes(&self) -> usize {
         self.entries.values().filter(|entry| !entry.image.output.is_preview).map(|entry| entry.image.bytes).sum()
-    }
-
-    fn demote(&mut self, path: &Path) -> bool {
-        let Some(entry) = self.entries.get_mut(path) else {
-            return false;
-        };
-        if entry.image.output.is_preview {
-            return false;
-        }
-        let Some(cached) = entry.image.display.as_ref() else {
-            return false;
-        };
-        let display = &cached.display;
-        let width = display.width;
-        let height = display.height;
-        let Some(pixel_count) = (width as usize).checked_mul(height as usize) else {
-            return false;
-        };
-        let mut rgba = Vec::new();
-        if rgba.try_reserve_exact(pixel_count.saturating_mul(4)).is_err() {
-            return false;
-        }
-        rgba.resize(pixel_count.saturating_mul(4), 0);
-        for (dst, src) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(display.bgra.as_chunks::<4>().0) {
-            *dst = [src[2], src[1], src[0], src[3]];
-        }
-        let preview = DecodeOutput::preview(DecodedImage::new(rgba, width, height, 4), Orientation::Normal, display.source, None);
-        let previous = entry.image.bytes;
-        let next = measure(&preview, Some(display));
-        entry.image.output = Arc::new(preview);
-        entry.image.bytes = next;
-        self.used_bytes = self.used_bytes.saturating_sub(previous).saturating_add(next);
-        self.entries.contains_key(path)
     }
 }

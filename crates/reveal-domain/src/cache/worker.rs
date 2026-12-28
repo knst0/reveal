@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
-use super::super::decode::{DecodeError, DecodeOutput, DecodeRequest, Decoded, DecoderSet};
+use super::super::decode::{DecodeError, DecodeOutput, DecodeRequest, Decoded, DecodedImage, DecoderSet, Orientation};
 use super::super::directory::FileStamp;
 use super::super::geometry::RenderConfig;
-use super::super::image_ops::{Downscaler, prepare_display};
+use super::super::image_ops::{Display, Downscaler, prepare_display};
 use super::super::tiles::{TileRequest, TiledImage};
 use super::{CachedImage, DisplayCache, LoadPayload, LoadResult, TaskKind, measure, window_distance};
 
@@ -29,6 +29,7 @@ struct Task {
     output: Option<Arc<DecodeOutput>>,
     tiled: Option<Arc<TiledImage>>,
     detail: Option<TileRequest>,
+    display: Option<Arc<Display>>,
 }
 
 #[derive(Default)]
@@ -111,10 +112,10 @@ impl Loader {
         let dropped: Vec<RequestId> = queue
             .pending
             .iter()
-            .filter(|r| window_distance(r.index, index, length) > radius)
+            .filter(|r| r.kind != TaskKind::Demote && window_distance(r.index, index, length) > radius)
             .map(|r| r.id)
             .collect();
-        queue.pending.retain(|r| window_distance(r.index, index, length) <= radius);
+        queue.pending.retain(|r| r.kind == TaskKind::Demote || window_distance(r.index, index, length) <= radius);
         queue.cancelled.extend(dropped.iter().copied());
         dropped
     }
@@ -135,7 +136,18 @@ impl Loader {
 
     pub fn request_decode(&self, path: PathBuf, index: usize, render: RenderConfig, priority: Priority) -> RequestId {
         let id = RequestId(self.next_id.fetch_add(1, Ordering::Relaxed));
-        self.enqueue(Task { id, path, index, kind: TaskKind::Decode, priority, render, output: None, tiled: None, detail: None });
+        self.enqueue(Task {
+            id,
+            path,
+            index,
+            kind: TaskKind::Decode,
+            priority,
+            render,
+            output: None,
+            tiled: None,
+            detail: None,
+            display: None,
+        });
         id
     }
 
@@ -151,6 +163,7 @@ impl Loader {
             output: Some(output),
             tiled: None,
             detail: None,
+            display: None,
         });
         id
     }
@@ -167,6 +180,24 @@ impl Loader {
             output: None,
             tiled: Some(tiled),
             detail: Some(request),
+            display: None,
+        });
+        id
+    }
+
+    pub fn request_demote(&self, path: PathBuf, index: usize, display: Arc<Display>) -> RequestId {
+        let id = RequestId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        self.enqueue(Task {
+            id,
+            path,
+            index,
+            kind: TaskKind::Demote,
+            priority: Priority::Display,
+            render: RenderConfig::default(),
+            output: None,
+            tiled: None,
+            detail: None,
+            display: Some(display),
         });
         id
     }
@@ -264,7 +295,22 @@ fn execute(task: &Task, decoders: &DecoderSet, downscaler: &mut Downscaler) -> R
         TaskKind::Decode => decode_task(task, decoders, downscaler),
         TaskKind::Display => display_task(task, downscaler),
         TaskKind::Detail => detail_task(task),
+        TaskKind::Demote => demote_task(task),
     }
+}
+
+fn demote_task(task: &Task) -> Result<LoadPayload, DecodeError> {
+    let display = task.display.as_ref().ok_or_else(|| DecodeError::Decode("missing display".into()))?;
+    let (width, height) = (display.width, display.height);
+    let pixel_count = (width as usize).checked_mul(height as usize).ok_or_else(|| DecodeError::Decode("display too large".into()))?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(pixel_count.saturating_mul(4)).map_err(|_| DecodeError::Decode("preview allocation failed".into()))?;
+    rgba.resize(pixel_count.saturating_mul(4), 0);
+    for (dst, src) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(display.bgra.as_chunks::<4>().0) {
+        *dst = [src[2], src[1], src[0], src[3]];
+    }
+    let preview = DecodeOutput::preview(DecodedImage::new(rgba, width, height, 4), Orientation::Normal, display.source, None);
+    Ok(LoadPayload::Demoted { display: Arc::clone(display), output: Arc::new(preview) })
 }
 
 fn detail_task(task: &Task) -> Result<LoadPayload, DecodeError> {

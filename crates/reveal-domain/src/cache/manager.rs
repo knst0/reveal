@@ -79,7 +79,15 @@ impl ImageCache {
         let bytes = super::measure(&image.output, None);
         let image = CachedImage { bytes, ..image };
         self.store.insert(image, self.current, self.current);
+        self.schedule_demotions();
         self.request_display_path(&path);
+    }
+
+    fn schedule_demotions(&mut self) {
+        if let Some(job) = self.store.next_demote(self.current) {
+            let id = self.loader.request_demote(job.path.clone(), job.index, job.display);
+            self.inflight.push(Inflight { path: job.path, id, kind: TaskKind::Demote, bytes: 0 });
+        }
     }
 
     pub fn get(&self, path: &Path) -> Option<&CachedImage> {
@@ -260,6 +268,7 @@ impl ImageCache {
         self.inflight.clear();
         self.display_requests.clear();
         self.detail_requests.clear();
+        self.store.clear_pending_demotes();
     }
 
     pub fn absorb(&mut self, result: super::LoadResult) -> LoadOutcome {
@@ -284,6 +293,7 @@ impl ImageCache {
                     return LoadOutcome::Loaded(path, Ok(()));
                 }
                 self.store.insert(*image, result.index, self.current);
+                self.schedule_demotions();
                 if self.needs_display(&path) {
                     self.request_display_path(&path);
                 }
@@ -303,6 +313,12 @@ impl ImageCache {
                 }
             }
             Ok(LoadPayload::Detail { request, display }) => LoadOutcome::Detail(result.path, request, display),
+            Ok(LoadPayload::Demoted { display, output }) => {
+                self.store.apply_demote(&result.path, &display, output);
+                self.store.evict_to_fit(self.current);
+                self.schedule_demotions();
+                LoadOutcome::Ignored
+            }
             Err(e) => {
                 if result.kind == TaskKind::Decode {
                     LoadOutcome::Loaded(result.path, Err(e))

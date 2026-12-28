@@ -141,9 +141,7 @@ impl PaintedTextures {
             if self.ready.iter().any(|entry| Arc::ptr_eq(&entry.display, &prepared.display)) {
                 continue;
             }
-            let bytes = (prepared.display.width as usize)
-                .saturating_mul(prepared.display.height as usize)
-                .saturating_mul(4);
+            let bytes = (prepared.display.width as usize).saturating_mul(prepared.display.height as usize).saturating_mul(4);
             self.ready.push(ReadyTexture { display: prepared.display, texture, bytes });
         }
     }
@@ -211,14 +209,7 @@ impl PaintedTextures {
         }
     }
 
-    fn replace_slot(
-        &mut self,
-        pane: usize,
-        tag: PaintedTag,
-        texture: Arc<RenderImage>,
-        window: &mut Window,
-        cx: &mut gpui::App,
-    ) {
+    fn replace_slot(&mut self, pane: usize, tag: PaintedTag, texture: Arc<RenderImage>, window: &mut Window, cx: &mut gpui::App) {
         if let Some(old) = self.slots.get_mut(pane).and_then(Option::take)
             && !self.ready.iter().any(|entry| Arc::ptr_eq(&entry.texture, &old.texture))
         {
@@ -235,9 +226,9 @@ impl PaintedTextures {
             if total <= TEXTURE_CACHE_BYTES {
                 break;
             }
-            let Some(index) = self.ready.iter().position(|entry| {
-                !self.slots.iter().flatten().any(|slot| Arc::ptr_eq(&slot.texture, &entry.texture))
-            }) else {
+            let Some(index) =
+                self.ready.iter().position(|entry| !self.slots.iter().flatten().any(|slot| Arc::ptr_eq(&slot.texture, &entry.texture)))
+            else {
                 break;
             };
             let evicted = self.ready.remove(index);

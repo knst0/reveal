@@ -25,6 +25,7 @@ pub enum TaskKind {
     Decode,
     Display,
     Detail,
+    Demote,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +47,7 @@ pub enum LoadPayload {
     Image(Box<CachedImage>),
     Display { display: Option<Arc<Display>>, render: RenderConfig },
     Detail { request: TileRequest, display: Option<Arc<Display>> },
+    Demoted { display: Arc<Display>, output: Arc<DecodeOutput> },
 }
 
 pub struct LoadResult {
