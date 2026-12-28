@@ -66,6 +66,11 @@ pub enum LoadOutcome {
 
 pub const DEFAULT_CAPACITY_BYTES: usize = 512 * 1024 * 1024;
 
+pub(super) fn window_distance(index: usize, current: usize, length: usize) -> usize {
+    let diff = index.abs_diff(current);
+    if length == 0 { diff } else { diff.min(length - diff) }
+}
+
 pub fn display_bytes(display: &Display) -> usize {
     (display.width as usize).saturating_mul(display.height as usize).saturating_mul(4)
 }

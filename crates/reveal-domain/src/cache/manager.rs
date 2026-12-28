@@ -16,7 +16,6 @@ struct Inflight {
     path: PathBuf,
     id: RequestId,
     kind: TaskKind,
-    index: usize,
     bytes: usize,
 }
 
@@ -132,7 +131,7 @@ impl ImageCache {
         let index = self.store.index_of(path).unwrap_or(self.current);
         let output = entry.output.clone();
         let id = self.loader.request_display(path.to_path_buf(), index, output, self.render);
-        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Display, index, bytes: 0 });
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Display, bytes: 0 });
         self.display_requests.insert(path.to_path_buf(), id);
     }
 
@@ -153,7 +152,7 @@ impl ImageCache {
         }
         let index = self.store.index_of(path).unwrap_or(self.current);
         let id = self.loader.request_detail(path.to_path_buf(), index, tiled, request);
-        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Detail, index, bytes: 0 });
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Detail, bytes: 0 });
         self.detail_requests.insert(path.to_path_buf(), (id, request));
     }
 
@@ -163,7 +162,7 @@ impl ImageCache {
         }
         let estimated = estimate_decoded_bytes(path).unwrap_or(0);
         let id = self.loader.request_decode(path.to_path_buf(), index, self.render, Priority::Explicit);
-        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, index, bytes: estimated });
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, bytes: estimated });
     }
 
     fn request_new(&mut self, path: &Path, index: usize, explicit: bool) {
@@ -180,7 +179,7 @@ impl ImageCache {
         }
         let priority = if explicit { Priority::Explicit } else { Priority::Prefetch };
         let id = self.loader.request_decode(path.to_path_buf(), index, self.render, priority);
-        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, index, bytes: estimated });
+        self.inflight.push(Inflight { path: path.to_path_buf(), id, kind: TaskKind::Decode, bytes: estimated });
     }
 
     pub fn prefetch_neighbours(&mut self, dir: &Directory) {
@@ -207,7 +206,7 @@ impl ImageCache {
                     if self.needs_display(&path) {
                         self.request_display_path(&path);
                     }
-                } else if index.abs_diff(current_index) <= PREFETCH_RADIUS.max(0) as usize {
+                } else {
                     self.request_new(&path, index, false);
                 }
             }
@@ -219,21 +218,12 @@ impl ImageCache {
         let direction = super::store::NavigationDirection::from_transition(self.last_index, index, self.length);
         self.last_index = Some(index);
         self.store.set_direction(direction);
-        self.loader.set_current_index(index);
+        self.loader.set_current_index(index, self.length);
     }
 
     pub fn cancel_outside_window(&mut self) {
         let index = self.current;
         let radius = PREFETCH_RADIUS.max(0) as usize;
-        let far_ids: Vec<RequestId> =
-            self.inflight.iter().filter(|entry| entry.index.abs_diff(index) > radius).map(|entry| entry.id).collect();
-        for id in &far_ids {
-            self.loader.cancel(*id);
-        }
-        let far_set: HashSet<RequestId> = far_ids.iter().copied().collect();
-        self.inflight.retain(|entry| !far_set.contains(&entry.id));
-        self.display_requests.retain(|_, id| !far_set.contains(id));
-        self.detail_requests.retain(|_, (id, _)| !far_set.contains(id));
         let dropped: HashSet<RequestId> = self.loader.cancel_far_from(index, radius).into_iter().collect();
         if !dropped.is_empty() {
             self.inflight.retain(|entry| !dropped.contains(&entry.id));
@@ -349,5 +339,5 @@ fn estimate_decoded_bytes(path: &Path) -> Option<usize> {
 }
 
 pub fn default_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(2, 4))
+    std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(2, 6))
 }

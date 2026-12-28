@@ -10,7 +10,7 @@ use super::super::directory::FileStamp;
 use super::super::geometry::RenderConfig;
 use super::super::image_ops::{Downscaler, prepare_display};
 use super::super::tiles::{TileRequest, TiledImage};
-use super::{CachedImage, DisplayCache, LoadPayload, LoadResult, TaskKind, measure};
+use super::{CachedImage, DisplayCache, LoadPayload, LoadResult, TaskKind, measure, window_distance};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
@@ -54,6 +54,7 @@ pub struct Loader {
     results: crossbeam_channel::Receiver<LoadResult>,
     next_id: AtomicU64,
     current: Arc<AtomicUsize>,
+    length: Arc<AtomicUsize>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -64,20 +65,23 @@ impl Loader {
         let shared = Arc::new(Shared { queue: Mutex::new(queue), cvar: Condvar::new(), render: Mutex::new(render) });
         let (tx, results) = crossbeam_channel::unbounded();
         let current = Arc::new(AtomicUsize::new(0));
+        let length = Arc::new(AtomicUsize::new(0));
         let workers = (0..threads)
             .map(|_| {
                 let shared = Arc::clone(&shared);
                 let current = Arc::clone(&current);
+                let length = Arc::clone(&length);
                 let decoders = Arc::clone(&decoders);
                 let tx = tx.clone();
-                std::thread::spawn(move || worker_loop(shared, current, decoders, tx))
+                std::thread::spawn(move || worker_loop(shared, current, length, decoders, tx))
             })
             .collect();
-        Self { shared, results, next_id: AtomicU64::new(1), current, workers }
+        Self { shared, results, next_id: AtomicU64::new(1), current, length, workers }
     }
 
-    pub fn set_current_index(&self, index: usize) {
+    pub fn set_current_index(&self, index: usize, length: usize) {
         self.current.store(index, Ordering::Relaxed);
+        self.length.store(length, Ordering::Relaxed);
     }
 
     pub fn set_render(&self, render: RenderConfig) {
@@ -102,9 +106,15 @@ impl Loader {
     }
 
     pub fn cancel_far_from(&self, index: usize, radius: usize) -> Vec<RequestId> {
+        let length = self.length.load(Ordering::Relaxed);
         let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let dropped: Vec<RequestId> = queue.pending.iter().filter(|r| r.index.abs_diff(index) > radius).map(|r| r.id).collect();
-        queue.pending.retain(|r| r.index.abs_diff(index) <= radius);
+        let dropped: Vec<RequestId> = queue
+            .pending
+            .iter()
+            .filter(|r| window_distance(r.index, index, length) > radius)
+            .map(|r| r.id)
+            .collect();
+        queue.pending.retain(|r| window_distance(r.index, index, length) <= radius);
         queue.cancelled.extend(dropped.iter().copied());
         dropped
     }
@@ -184,7 +194,13 @@ impl Drop for Loader {
     }
 }
 
-fn worker_loop(shared: Arc<Shared>, current: Arc<AtomicUsize>, decoders: Arc<DecoderSet>, tx: crossbeam_channel::Sender<LoadResult>) {
+fn worker_loop(
+    shared: Arc<Shared>,
+    current: Arc<AtomicUsize>,
+    length: Arc<AtomicUsize>,
+    decoders: Arc<DecoderSet>,
+    tx: crossbeam_channel::Sender<LoadResult>,
+) {
     let mut downscaler = Downscaler::new();
     loop {
         let mut task = {
@@ -193,7 +209,7 @@ fn worker_loop(shared: Arc<Shared>, current: Arc<AtomicUsize>, decoders: Arc<Dec
                 if queue.shutdown {
                     return;
                 }
-                if let Some(task) = take_next(&mut queue, current.load(Ordering::Relaxed)) {
+                if let Some(task) = take_next(&mut queue, current.load(Ordering::Relaxed), length.load(Ordering::Relaxed)) {
                     break task;
                 }
                 queue = shared.cvar.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -221,7 +237,7 @@ fn worker_loop(shared: Arc<Shared>, current: Arc<AtomicUsize>, decoders: Arc<Dec
     }
 }
 
-fn take_next(queue: &mut Queue, current: usize) -> Option<Task> {
+fn take_next(queue: &mut Queue, current: usize, length: usize) -> Option<Task> {
     loop {
         let active_prefetch = queue.active_prefetch;
         let max_prefetch = queue.max_prefetch;
@@ -230,7 +246,7 @@ fn take_next(queue: &mut Queue, current: usize) -> Option<Task> {
             .iter()
             .enumerate()
             .filter(|(_, r)| r.priority != Priority::Prefetch || active_prefetch < max_prefetch)
-            .min_by_key(|(_, r)| (r.priority, r.index.abs_diff(current), std::cmp::Reverse(r.id.0)))
+            .min_by_key(|(_, r)| (r.priority, window_distance(r.index, current, length), std::cmp::Reverse(r.id.0)))
             .map(|(i, _)| i)?;
         let task = queue.pending.remove(best);
         if queue.cancelled.remove(&task.id) {
