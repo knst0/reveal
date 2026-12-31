@@ -1,9 +1,10 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, RenderImage,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, DispatchPhase, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, RenderImage,
+    StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window, canvas, div, px,
 };
 use reveal_domain::compare::{self, Layout, Rect};
 use reveal_domain::geometry::{FitMode, ViewTransform};
@@ -13,7 +14,7 @@ use reveal_theme::{Palette, RADIUS_MEDIUM, RADIUS_SMALL};
 use reveal_ui::{self as ui, ImageElement, color, rem};
 
 use crate::assets::{Icon, sized_icon};
-use crate::state::RevealApp;
+use crate::state::{RevealApp, TouchDrag};
 
 fn pane_label(viewer: &Viewer, localizer: &Localizer) -> String {
     if let Some(status) = viewer.status() {
@@ -81,6 +82,73 @@ impl RevealApp {
         Some((texture, frame.frame_index))
     }
 
+    fn touch_now(&self) -> Duration {
+        self.touch_epoch.elapsed()
+    }
+
+    fn handle_touch_drag(&mut self, event: &TouchDragEvent, cx: &mut Context<Self>) -> bool {
+        let point = self.to_image_area(event.position);
+        match event.phase {
+            TouchPhase::Started => {
+                if !self.panes.in_image_area(point) || (self.layout() == Some(Layout::Slider) && self.panes.near_split(point)) {
+                    self.touch_drag = None;
+                    self.tap_detector.cancelled();
+                    return false;
+                }
+                let mut changed = self.context_menu.take().is_some();
+                changed |= self.canvas_menu.take().is_some();
+                if self.zoom_menu_open {
+                    self.zoom_menu_open = false;
+                    changed = true;
+                }
+                changed |= self.hover_pane(point);
+                let pane = self.pane_at(point);
+                self.tap_detector.begin(self.touch_now(), point);
+                self.touch_drag = Some(TouchDrag { pane, last: point });
+                if changed {
+                    cx.notify();
+                }
+                true
+            }
+            TouchPhase::Moved => {
+                let Some(session) = self.touch_drag.as_mut() else {
+                    return false;
+                };
+                self.tap_detector.moved(point);
+                let delta = (point.0 - session.last.0, point.1 - session.last.1);
+                session.last = point;
+                if delta == (0.0, 0.0) {
+                    return true;
+                }
+                for pane in self.targets(None) {
+                    self.pane_mut(pane).pan(delta);
+                }
+                cx.notify();
+                true
+            }
+            TouchPhase::Ended => {
+                let Some(session) = self.touch_drag.take() else {
+                    return false;
+                };
+                if self.tap_detector.ended(self.touch_now(), point) {
+                    let local = self.pane_local(session.pane, point);
+                    if self.pane(session.pane).image_contains(local) {
+                        for pane in self.targets(None) {
+                            self.pane_mut(pane).set_fit(FitMode::Fit);
+                        }
+                        cx.notify();
+                    }
+                }
+                true
+            }
+            TouchPhase::Cancelled => {
+                let claimed = self.touch_drag.take().is_some();
+                self.tap_detector.cancelled();
+                claimed
+            }
+        }
+    }
+
     pub(crate) fn render_image_area(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         for texture in self.pending_quick_drops.drain(..) {
             cx.drop_image(texture, Some(window));
@@ -108,6 +176,26 @@ impl RevealApp {
         if let Some(picker) = self.render_color_picker_overlay(p, cx) {
             children.push(picker);
         }
+        let touch_entity = cx.weak_entity();
+        let area = area.child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _cx| {
+                    let entity = touch_entity.clone();
+                    window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        let claimed = entity.update(cx, |this, cx| this.handle_touch_drag(event, cx)).unwrap_or(false);
+                        if claimed && event.phase == TouchPhase::Started {
+                            window.prevent_default();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
         area.children(children).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, window, cx| {

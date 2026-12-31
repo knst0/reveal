@@ -16,5 +16,6 @@ pub mod playback;
 pub mod releases;
 pub mod thumbnail;
 pub mod tiles;
+pub mod touch;
 pub mod update;
 pub mod viewer;

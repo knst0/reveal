@@ -222,6 +222,22 @@ impl Render for RevealApp {
                 if this.quick.open {
                     return;
                 }
+                let point = this.to_image_area(event.position);
+                if event.source == gpui::ScrollSource::Touch {
+                    let delta = match event.delta {
+                        gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+                        gpui::ScrollDelta::Lines(l) => (l.x * 16.0, l.y * 16.0),
+                    };
+                    if delta == (0.0, 0.0) || !this.panes.in_image_area(point) {
+                        return;
+                    }
+                    for pane in this.targets(None) {
+                        this.pane_mut(pane).pan(delta);
+                    }
+                    this.set_pointer(point, window, cx);
+                    cx.notify();
+                    return;
+                }
                 let delta = match event.delta {
                     gpui::ScrollDelta::Pixels(p) => f32::from(p.y) / 50.0,
                     gpui::ScrollDelta::Lines(l) => l.y,
@@ -229,7 +245,6 @@ impl Render for RevealApp {
                 if delta == 0.0 {
                     return;
                 }
-                let point = this.to_image_area(event.position);
                 let pane = this.pane_at(point);
                 let cursor = this.pane_local(pane, point);
                 let factor = 1.1f32.powf(delta.clamp(-5.0, 5.0));
@@ -239,19 +254,53 @@ impl Render for RevealApp {
                 this.set_pointer(point, window, cx);
                 cx.notify();
             }))
-            .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, window, cx| {
-                if this.quick.open || event.delta == 0.0 {
+            .capture_pinch(cx.listener(|this, event: &gpui::PinchEvent, window, cx| {
+                let position = (f32::from(event.position.x), f32::from(event.position.y));
+                match event.phase {
+                    gpui::TouchPhase::Started => {
+                        this.pinch_tracker.begin();
+                        this.pinch_last_position = Some(position);
+                    }
+                    gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+                        this.pinch_tracker.end();
+                        this.pinch_last_position = None;
+                        return;
+                    }
+                    gpui::TouchPhase::Moved => {}
+                }
+                let factor = {
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    {
+                        this.pinch_tracker.absolute_difference(event.delta).unwrap_or(1.0)
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                    {
+                        this.pinch_tracker.relative(event.delta).unwrap_or(1.0)
+                    }
+                };
+                let pan_delta = this.pinch_last_position.map_or((0.0, 0.0), |last| (position.0 - last.0, position.1 - last.1));
+                this.pinch_last_position = Some(position);
+                if this.quick.open {
                     return;
                 }
                 let point = this.to_image_area(event.position);
+                let mut changed = this.hover_pane(point);
                 let pane = this.pane_at(point);
                 let cursor = this.pane_local(pane, point);
-                let factor = (1.0 + event.delta).clamp(0.01, 100.0);
                 for target in this.targets(crate::actions::held_ctrl(&event.modifiers).then_some(pane)) {
-                    this.pane_mut(target).zoom_at(factor, cursor);
+                    if pan_delta != (0.0, 0.0) {
+                        this.pane_mut(target).pan(pan_delta);
+                        changed = true;
+                    }
+                    if factor != 1.0 {
+                        this.pane_mut(target).zoom_at(factor, cursor);
+                        changed = true;
+                    }
                 }
-                this.set_pointer(point, window, cx);
-                cx.notify();
+                if changed {
+                    this.set_pointer(point, window, cx);
+                    cx.notify();
+                }
             }))
             .children(self.toolbar_visible.then(|| self.render_toolbar(p, window, cx)))
             .child(self.render_image_area(p, window, cx))

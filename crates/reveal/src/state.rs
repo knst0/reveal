@@ -18,6 +18,7 @@ use reveal_domain::input::{Action, Binding, Bindings, Modifiers};
 use reveal_domain::locale::{Catalog, Language, Localizer};
 use reveal_domain::panes::{MAX_PANES, Panes};
 use reveal_domain::playback::PlaybackState;
+use reveal_domain::touch::{PinchTracker, TapDetector};
 use reveal_domain::update::{self, UpdateNotice, UpdateStatus};
 use reveal_domain::viewer::Viewer;
 use reveal_theme::{Palette, Theme};
@@ -179,6 +180,11 @@ pub struct AppInit {
     pub initial_path: Option<PathBuf>,
 }
 
+pub(crate) struct TouchDrag {
+    pub(crate) pane: usize,
+    pub(crate) last: (f32, f32),
+}
+
 pub struct RevealApp {
     pub(crate) focus: FocusHandle,
     pub(crate) paths: Paths,
@@ -201,6 +207,11 @@ pub struct RevealApp {
     pub(crate) notice: Option<String>,
     pub(crate) drag_from: Option<(f32, f32)>,
     pub(crate) drag_pane: usize,
+    pub(crate) touch_drag: Option<TouchDrag>,
+    pub(crate) tap_detector: TapDetector,
+    pub(crate) touch_epoch: Instant,
+    pub(crate) pinch_tracker: PinchTracker,
+    pub(crate) pinch_last_position: Option<(f32, f32)>,
     pub(crate) toolbar_visible: bool,
     pub(crate) tiling_session: bool,
     pub(crate) window_title: String,
@@ -262,6 +273,11 @@ impl RevealApp {
             notice: None,
             drag_from: None,
             drag_pane: 0,
+            touch_drag: None,
+            tap_detector: TapDetector::default(),
+            touch_epoch: Instant::now(),
+            pinch_tracker: PinchTracker::default(),
+            pinch_last_position: None,
             toolbar_visible,
             tiling_session,
             window_title: String::new(),
