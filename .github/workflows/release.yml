@@ -63,10 +63,11 @@ jobs:
           DATE: ${{ steps.date.outputs.date }}
           REF_NAME: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           [ -n "$VERSION" ] || { echo "::error::missing release version"; exit 1; }
-          [ "$REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "::error::releases run from ${DEFAULT_BRANCH} only, not ${REF_NAME}"; exit 1; }
+          [ "$DRY_RUN" = true ] || [ "$REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "::error::releases run from ${DEFAULT_BRANCH} only, not ${REF_NAME}"; exit 1; }
           branch="release/${TAG}"
           git switch -c "$branch"
           git config user.name "github-actions[bot]"
