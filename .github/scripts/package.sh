@@ -4,7 +4,8 @@
 set -euo pipefail
 
 target="${1:?target triple}"
-dir="target/${target}/release"
+target_dir="${CARGO_TARGET_DIR:-target}"
+dir="${target_dir}/${target}/release"
 
 if [ -f "${dir}/reveal.exe" ]; then
   powershell -NoProfile -Command \

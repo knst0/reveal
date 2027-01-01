@@ -15,7 +15,8 @@ if (-not (Test-Path $iscc)) {
 }
 
 $env:REVEAL_VERSION = $Version
-$env:REVEAL_EXE = (Resolve-Path "$root\target\$Target\release\reveal.exe").Path
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR -replace '/', '\' } else { Join-Path $root 'target' }
+$env:REVEAL_EXE = (Resolve-Path (Join-Path $targetDir "$Target\release\reveal.exe")).Path
 $env:REVEAL_DIST = $root
 $associations = Join-Path $PSScriptRoot 'windows\reveal-associations.iss'
 
