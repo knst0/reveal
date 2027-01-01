@@ -11,7 +11,7 @@ The release workflow derives the version from them: `Breaking` or `Removed` bump
 
 ### Added
 
-- Bento image browser with a masonry overview of every image in the folder, animated zoom transitions, skeleton cards and keyboard navigation.
+- Bento image browser with a masonry overview of every image in the folder.
 - Magnifying glass that adapts to the current zoom, and a color picker with recent color swatches.
 - Configurable context menu components with drag reordering in Settings.
 - In-app changelog and direct update flow without leaving Reveal.
