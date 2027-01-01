@@ -197,12 +197,12 @@ impl CacheStore {
         Some(DemoteJob { path, index, display })
     }
 
-    pub fn apply_demote(&mut self, path: &Path, display: &Arc<Display>, output: Arc<DecodeOutput>) -> bool {
+    pub fn apply_demote(&mut self, path: &Path, display: &Arc<Display>, output: Arc<DecodeOutput>, current_index: usize) -> bool {
         self.pending_demotes.remove(path);
         let Some(entry) = self.entries.get_mut(path) else {
             return false;
         };
-        if entry.image.output.is_preview {
+        if entry.index == current_index || entry.image.output.is_preview {
             return false;
         }
         let Some(cached) = entry.image.display.as_ref() else {

@@ -223,13 +223,16 @@ impl Presentation {
         self.current.as_mut()
     }
 
-    pub fn adopt_display(&mut self, display: Arc<Display>, render: RenderConfig, dpr: f32) -> bool {
+    pub fn adopt_entry(&mut self, output: Arc<DecodeOutput>, display: Arc<Display>, render: RenderConfig, dpr: f32) -> bool {
         let Some(current) = self.current.as_mut() else {
             return false;
         };
-        if current.display_render == Some(render) && current.display.as_ref().is_some_and(|d| Arc::ptr_eq(d, &display)) {
+        let same_output = Arc::ptr_eq(&current.output, &output);
+        if same_output && current.display_render == Some(render) && current.display.as_ref().is_some_and(|d| Arc::ptr_eq(d, &display)) {
             return false;
         }
+        current.source = oriented_size(output.source_size, output.orientation);
+        current.output = output;
         current.set_display(display, render, dpr);
         true
     }
@@ -246,10 +249,6 @@ impl Presentation {
         let Some(current) = self.current.as_mut() else {
             return;
         };
-        if resample != Resample::Nearest {
-            current.magnified = None;
-            return;
-        }
         let Decoded::Still(image) = &current.output.decoded else {
             current.magnified = None;
             return;
@@ -262,18 +261,19 @@ impl Presentation {
             current.magnified = None;
             return;
         };
+        if view.transform.zoom <= 1.0 {
+            current.magnified = None;
+            return;
+        }
         let base_scale = (current.source.0 as f32 / current.intrinsic.0).max(1.0);
-        let needed = (zoom / base_scale).ceil().clamp(1.0, f32::from(u16::MAX)) as u32;
-        if needed <= 1 {
-            current.magnified = None;
-            return;
-        }
+        let needed = zoom / base_scale;
+        let factor = if resample == Resample::Nearest && needed.is_finite() && needed > 0.0 {
+            (needed.ceil() as u32).clamp(1, u32::from(u16::MAX))
+        } else {
+            1
+        };
         let src_crop = scale_crop_to_base(crop, current.intrinsic, current.source);
-        let factor = fit_factor_to_budget(src_crop, needed);
-        if factor <= 1 {
-            current.magnified = None;
-            return;
-        }
+        let factor = fit_factor_to_budget(src_crop, factor);
         if current.magnified.as_ref().is_some_and(|m| {
             m.factor == factor
                 && src_crop.0 >= m.source_crop.0
@@ -286,7 +286,8 @@ impl Presentation {
         let source = current.source;
         let aligned = magnify_aligned_crop(src_crop, source, factor);
         match magnify_crop_oriented(image, current.output.orientation, aligned, factor) {
-            Some(display) => {
+            Some(mut display) => {
+                display.resample = resample;
                 let intrinsic = current.intrinsic;
                 let scale_x = intrinsic.0 / source.0 as f32;
                 let scale_y = intrinsic.1 / source.1 as f32;

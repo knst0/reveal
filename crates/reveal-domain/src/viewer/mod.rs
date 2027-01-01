@@ -406,7 +406,7 @@ impl Viewer {
         let old_zoom = self.view.transform.zoom;
         let old_offset = self.view.transform.offset;
         let dpr = self.view.dpr();
-        if !self.presentation.adopt_display(cached.display, render, dpr) {
+        if !self.presentation.adopt_entry(entry.output, cached.display, render, dpr) {
             return false;
         }
         let new_intrinsic = self.presentation.current_intrinsic();

@@ -78,9 +78,10 @@ impl ImageCache {
         let image = CachedImage { path: path.clone(), output, display: None, bytes: 0, stamp: None };
         let bytes = super::measure(&image.output, None);
         let image = CachedImage { bytes, ..image };
-        self.store.insert(image, self.current, self.current);
+        let index = self.current;
+        self.store.insert(image, index, index);
         self.schedule_demotions();
-        self.request_display_path(&path);
+        self.schedule_entry(&path, index, false);
     }
 
     fn schedule_demotions(&mut self) {
@@ -108,14 +109,54 @@ impl ImageCache {
         let Some(entry) = self.store.get(path) else {
             return false;
         };
-        matches!(entry.output.decoded, Decoded::Still(_)) && entry.display.as_ref().is_none_or(|cached| cached.render != self.render)
+        self.needs_work(entry, true)
+    }
+
+    fn is_demoted_preview(entry: &CachedImage) -> bool {
+        entry.output.is_preview && entry.output.tiled.is_none()
+    }
+
+    fn display_stale(&self, entry: &CachedImage) -> bool {
+        entry.display.as_ref().is_none_or(|cached| cached.render != self.render)
+    }
+
+    fn needs_decode(&self, entry: &CachedImage, explicit: bool) -> bool {
+        if !self.render.fits() || !matches!(entry.output.decoded, Decoded::Still(_)) {
+            return false;
+        }
+        let demoted = Self::is_demoted_preview(entry);
+        if entry.output.resolution_dependent && self.display_stale(entry) {
+            return explicit || !demoted;
+        }
+        explicit && demoted
+    }
+
+    fn needs_redisplay(&self, entry: &CachedImage) -> bool {
+        matches!(entry.output.decoded, Decoded::Still(_)) && !entry.output.resolution_dependent && self.display_stale(entry)
+    }
+
+    fn needs_work(&self, entry: &CachedImage, explicit: bool) -> bool {
+        self.needs_decode(entry, explicit) || self.needs_redisplay(entry)
+    }
+
+    fn schedule_entry(&mut self, path: &Path, index: usize, explicit: bool) {
+        let Some(entry) = self.store.get(path) else {
+            self.request_new(path, index, explicit);
+            return;
+        };
+        let decode = self.needs_decode(entry, explicit);
+        let display = !decode && self.needs_redisplay(entry);
+        if decode {
+            self.request_new_decoded(path, index);
+        } else if display {
+            self.request_display_path(path);
+        }
     }
 
     pub fn request(&mut self, path: &Path) {
         if self.store.contains(path) {
-            if self.needs_display(path) {
-                self.request_display_path(path);
-            }
+            let index = self.store.index_of(path).unwrap_or(self.current);
+            self.schedule_entry(path, index, true);
             return;
         }
         if let Some(existing) = self.inflight.iter().find(|entry| entry.path == path && entry.kind == TaskKind::Decode) {
@@ -130,7 +171,7 @@ impl ImageCache {
         let Some(entry) = self.store.get(path) else {
             return;
         };
-        if !matches!(entry.output.decoded, Decoded::Still(_)) {
+        if entry.output.resolution_dependent || !matches!(entry.output.decoded, Decoded::Still(_)) {
             return;
         }
         if entry.display.as_ref().is_some_and(|cached| cached.render == self.render) {
@@ -171,8 +212,16 @@ impl ImageCache {
     }
 
     fn request_new_decoded(&mut self, path: &Path, index: usize) {
-        if self.inflight.iter().any(|entry| entry.path == path) {
+        if self.inflight.iter().any(|entry| entry.path == path && entry.kind == TaskKind::Decode) {
             return;
+        }
+        if let Some(id) = self.display_requests.remove(path) {
+            self.loader.cancel(id);
+            self.inflight.retain(|entry| entry.id != id);
+        }
+        if let Some((id, _)) = self.detail_requests.remove(path) {
+            self.loader.cancel(id);
+            self.inflight.retain(|entry| entry.id != id);
         }
         let estimated = file_bytes(path);
         let id = self.loader.request_decode(path.to_path_buf(), index, self.render, Priority::Explicit);
@@ -217,9 +266,7 @@ impl ImageCache {
                 };
                 let path = path.to_path_buf();
                 if self.store.contains(&path) {
-                    if self.needs_display(&path) {
-                        self.request_display_path(&path);
-                    }
+                    self.schedule_entry(&path, index, false);
                 } else {
                     self.request_new(&path, index, false);
                 }
@@ -251,10 +298,12 @@ impl ImageCache {
         let index = dir.current_index();
         self.set_current_index(index);
         self.cancel_outside_window();
-        if let Some(path) = dir.current().map(Path::to_path_buf)
-            && self.needs_display(&path)
-        {
-            self.request_display_path(&path);
+        if let Some(path) = dir.current().map(Path::to_path_buf) {
+            let work = self.store.get(&path).is_some_and(|entry| self.needs_work(entry, true));
+            if work {
+                let index = self.store.index_of(&path).unwrap_or(self.current);
+                self.schedule_entry(&path, index, true);
+            }
         }
     }
 
@@ -292,11 +341,10 @@ impl ImageCache {
                     self.request_new_decoded(&path, result.index);
                     return LoadOutcome::Loaded(path, Ok(()));
                 }
-                self.store.insert(*image, result.index, self.current);
+                let index = self.store.index_of(&path).unwrap_or(result.index);
+                self.store.insert(*image, index, self.current);
                 self.schedule_demotions();
-                if self.needs_display(&path) {
-                    self.request_display_path(&path);
-                }
+                self.schedule_entry(&path, index, false);
                 LoadOutcome::Loaded(path, Ok(()))
             }
             Ok(LoadPayload::Display { display, render }) => {
@@ -314,7 +362,7 @@ impl ImageCache {
             }
             Ok(LoadPayload::Detail { request, display }) => LoadOutcome::Detail(result.path, request, display),
             Ok(LoadPayload::Demoted { display, output }) => {
-                self.store.apply_demote(&result.path, &display, output);
+                self.store.apply_demote(&result.path, &display, output, self.current);
                 self.store.evict_to_fit(self.current);
                 self.schedule_demotions();
                 LoadOutcome::Ignored
