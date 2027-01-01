@@ -161,6 +161,9 @@ jobs:
             echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
           elif [ "$RUNNER_OS" = Windows ]; then
             choco install nasm --yes --no-progress
+            nasm_exe="$(find "/c/Program Files" "/c/Program Files (x86)" /c/ProgramData/chocolatey -maxdepth 4 -iname nasm.exe 2>/dev/null | head -n 1)"
+            [ -n "$nasm_exe" ]
+            echo "$(cygpath -w "$(dirname "$nasm_exe")")" >> "$GITHUB_PATH"
             python -m pip install meson ninja
             echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
             echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${VCToolsInstallDir}bin/HostX64/x64/link.exe" >> "$GITHUB_ENV"
