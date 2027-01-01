@@ -39,13 +39,14 @@ pub const TRAFFIC_LIGHT_INSET: f32 = 20.0;
 const TRAFFIC_LIGHT_RESERVE: f32 = 78.0;
 const RESIZE_EDGE: f32 = 6.0;
 
-pub fn traffic_light_reserve() -> Option<Div> {
-    cfg!(target_os = "macos").then(|| div().flex_shrink_0().w(rem(TRAFFIC_LIGHT_RESERVE)))
+pub fn traffic_light_reserve(window: &Window) -> Option<Div> {
+    (cfg!(target_os = "macos") && !window.is_fullscreen() && !window.is_simple_fullscreen())
+        .then(|| div().flex_shrink_0().w(rem(TRAFFIC_LIGHT_RESERVE)))
 }
 
 pub fn header(p: Palette, title: String, window: &Window) -> Div {
     ui::bar(p)
-        .child(ui::bar_content().children(traffic_light_reserve()).child(drag_region().flex().items_center().child(title)))
+        .child(ui::bar_content().children(traffic_light_reserve(window)).child(drag_region().flex().items_center().child(title)))
         .children(window_controls(p, window))
 }
 
@@ -152,7 +153,7 @@ impl RevealApp {
         ui::bar(p)
             .child(
                 ui::bar_content()
-                    .children(traffic_light_reserve())
+                    .children(traffic_light_reserve(window))
                     .child(self.toolbar_button("tb-prev", Icon::ArrowLeft, Action::ImgPrev, false, p, cx))
                     .child(self.toolbar_button("tb-next", Icon::ArrowRight, Action::ImgNext, false, p, cx))
                     .child(drag_region())
