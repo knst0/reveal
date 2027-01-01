@@ -16,7 +16,7 @@ finish-args:
   - --env=RUST_BACKTRACE=1
 
 build-options:
-  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin:/app/bin
   prepend-ld-library-path: /usr/lib/sdk/llvm20/lib
   env:
     CARGO_HOME: /run/build/reveal/cargo
@@ -26,6 +26,11 @@ modules:
   - name: reveal
     buildsystem: simple
     build-commands:
+      - |
+        mkdir -p /app/bin
+        for tool in gcc g++ ar strip pkg-config; do
+          ln -sf "/usr/bin/$tool" "/app/bin/aarch64-linux-gnu-$tool"
+        done
       - cargo --offline build --release --locked -p reveal --no-default-features
       - install -Dm755 target/release/reveal /app/bin/reveal
       - install -Dm644 flatpak/io.github.knst0.reveal.desktop

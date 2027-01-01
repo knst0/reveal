@@ -142,14 +142,26 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
 
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: runner.os == 'Windows'
+
       - name: Platform build flags
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends mold
+            sudo apt-get install -y --no-install-recommends mold nasm meson ninja-build cmake pkg-config g++
             echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
+              for tool in gcc g++ ar strip pkg-config; do
+                sudo ln -sf "$(command -v "$tool")" "/usr/local/bin/aarch64-linux-gnu-${tool}"
+              done
+            fi
           elif [ "$RUNNER_OS" = macOS ]; then
+            brew install nasm meson ninja cmake pkg-config
             echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            choco install nasm --yes --no-progress
+            python -m pip install meson ninja
           fi
 
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
